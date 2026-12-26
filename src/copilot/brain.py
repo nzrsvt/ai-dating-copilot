@@ -29,10 +29,10 @@ TOPICS: dict[str, str] = {
     "city": r"\bwhere (?:are you from|do you live)\b",
 }
 
-_OPENERS = {
-    "hiking": "Hi {name}! Another hiker, great. Which trail would you do again tomorrow?",
-    "coffee": "Hi {name}! Serious question: espresso or filter?",
-    "photography": "Hi {name}! What was the last photo you were really happy with?",
+_QUESTIONS = {
+    "hiking": "Which trail would you do again tomorrow?",
+    "coffee": "Serious question: espresso or filter?",
+    "photography": "What was the last photo you were really happy with?",
 }
 
 
@@ -44,12 +44,13 @@ class OfflineBrain:
         return Verdict(False, f"Nothing in common: {', '.join(person.interests)}")
 
     async def reply(self, me: Me, person: Person, history: Sequence[Message]) -> Reply:
+        said = " ".join(m.text for m in history if m.mine)
+        shared = [i for i in person.interests if i in me.interests and i in _QUESTIONS]
+        fresh = next((i for i in shared if _QUESTIONS[i] not in said), "")
         if not history:
-            shared = next((i for i in person.interests if i in _OPENERS and i in me.interests), "")
-            text = _OPENERS.get(shared, "Hi {name}! How is your week going?")
-            return Reply(
-                text.format(name=person.name), f"First message, about {shared or 'the week'}"
-            )
+            ask = _QUESTIONS[fresh] if fresh else "How is your week going?"
+            topic = fresh or "their week"
+            return Reply(f"Hi {person.name}! {ask}", f"First message, about {topic}")
 
         question = next((m.text for m in reversed(history) if not m.mine), "")
         known = {"work": f"I am a {me.job}.", "city": f"I live in {me.city}.", **me.facts}
@@ -60,13 +61,14 @@ class OfflineBrain:
         if missing := next((t for t in topics if t not in known), ""):
             return Reply(missing=missing, question=question)
         if topics:
-            said = {m.text for m in history if m.mine}
             answer = " ".join(known[t] for t in topics)
-            back = " How about you?" if not any("How about you?" in s for s in said) else ""
+            back = "" if "How about you?" in said else " How about you?"
             return Reply(answer + back, f"Answered from your facts: {', '.join(topics)}")
         if asked:
             asked = asked.strip() + "?"
             if asked not in known:
                 return Reply(missing=asked, question=question)
             return Reply(known[asked], "Answered from your facts")
-        return Reply("I would like to hear more about that!", "No question asked, kept it going")
+        if fresh:
+            return Reply(_QUESTIONS[fresh], f"No question asked, so asked about {fresh}")
+        return Reply()  # nothing new to say is a good reason to say nothing

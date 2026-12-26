@@ -1,5 +1,6 @@
 """Adapter for Meadow, the demo dating site in this repository."""
 
+import time
 from collections.abc import Awaitable, Sequence
 
 from playwright.async_api import Locator, Page, expect
@@ -7,7 +8,9 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from ..domain import Message, Person
 from ..human import Human
-from .base import SignedOut
+from .base import Overtaken, SignedOut
+
+LIST_EVERY = 6.0  # seconds between looks at the chat list when nothing points there
 
 
 class MeadowPlatform:
@@ -15,13 +18,14 @@ class MeadowPlatform:
         self._page, self._human = page, human
         self._url, self._email, self._password = url, email, password
         # The tab badge misses two things: new matches, and messages that arrive while their chat
-        # is open, because the site marks those as read at once. Hence a look at the list as well.
-        self._check_chats = True
+        # is open, because the site marks those as read at once. So we also compare the list with
+        # what we have read, right after leaving a chat and every few seconds.
+        self._list_due = 0.0
         self._last_read: dict[str, str] = {}
         page.set_default_timeout(8000)
 
     async def sign_in(self) -> None:
-        self._check_chats = True
+        self._list_due = 0.0
         find = self._page.get_by_test_id
         if not self._page.url.startswith(self._url):
             await self._page.goto(self._url)
@@ -57,16 +61,17 @@ class MeadowPlatform:
         await expect(card).to_have_count(0)
         await self._check_session()
         match = await self._page.get_by_text("It is a match!").count() > 0
-        self._check_chats |= match
+        if match:
+            self._list_due = 0.0
         return match
 
     async def waiting_chats(self) -> Sequence[str]:
         await self._settle()
         badge = self._page.get_by_test_id("tab-chats").locator(".badge")
-        if not self._check_chats and not await badge.count():
+        if time.monotonic() < self._list_due and not await badge.count():
             return []
         await self._open_tab("chats")
-        self._check_chats = False
+        self._list_due = time.monotonic() + LIST_EVERY
         rows = self._page.locator('[data-testid="chat-row"]')
         found = []
         for row in await rows.all():
@@ -96,7 +101,7 @@ class MeadowPlatform:
         self._last_read[chat_id] = messages[-1].text if messages else ""
         return messages
 
-    async def send(self, chat_id: str, text: str, by_ai: bool) -> None:
+    async def send(self, chat_id: str, text: str, by_ai: bool, reply_to: str | None) -> None:
         await self._open_chat(chat_id)
         find = self._page.get_by_test_id
         mine = self._page.locator('[data-testid="message"][data-author="me"]')
@@ -105,6 +110,9 @@ class MeadowPlatform:
         if await find("mark-ai").is_checked() != by_ai:
             await self._human.click(find("mark-ai"))
         await self._human.pause(0.2, 0.5)
+        if reply_to is not None and await self._newest_incoming() not in (reply_to, None):
+            await find("message-box").fill("")
+            raise Overtaken
         await self._human.click(find("send"))
         # Only a message that shows up in the chat counts as sent.
         try:
@@ -113,10 +121,14 @@ class MeadowPlatform:
             await self._check_session()
             raise
 
+    async def _newest_incoming(self) -> str | None:
+        theirs = self._page.locator('[data-testid="message"][data-author="them"]')
+        return await theirs.last.get_attribute("data-id") if await theirs.count() else None
+
     async def _open_chat(self, chat_id: str) -> None:
         log = self._page.locator(f'[data-testid="log"][data-chat-id="{chat_id}"]')
         await self._settle()
-        self._check_chats = True
+        self._list_due = 0.0
         if not await log.count():
             await self._open_tab("chats")
             if await self._page.get_by_test_id("back").count():

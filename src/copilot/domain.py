@@ -9,6 +9,11 @@ class Mode(StrEnum):
     AUTOPILOT = "autopilot"  # messages go out by themselves, marked as written by AI
 
 
+class Actor(StrEnum):
+    COPILOT = "copilot"
+    PERSON = "person"
+
+
 class Handoff(StrEnum):
     BOT_QUESTION = "bot_question"
     SCAM = "scam"
@@ -55,7 +60,7 @@ class Verdict:
 
 @dataclass(frozen=True)
 class Reply:
-    """Either a text to send, or the topic the copilot knows nothing about."""
+    """A text to send, or the topic the copilot knows nothing about, or neither: stay quiet."""
 
     text: str = ""
     reason: str = ""

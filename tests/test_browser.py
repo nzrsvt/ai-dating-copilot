@@ -9,6 +9,7 @@ import pytest
 from copilot.app import running_copilot, serving
 from copilot.config import Settings
 from copilot.domain import Mode
+from copilot.platforms import Overtaken
 from meadow.app import create_site
 from meadow.world import Quirks, World
 
@@ -53,7 +54,7 @@ async def test_autopilot_run_from_first_swipe_to_handoffs(stage):
 
     async def four_handoffs():
         state = (await api.get("/api/state")).json()
-        return state if len(state["handoffs"]) == 4 else None
+        return state if len(state["handoffs"]) == 4 and "deck" in state["totals"] else None
 
     state = await until(four_handoffs)
     kinds = {h["name"]: h["kind"] for h in state["handoffs"]}
@@ -83,19 +84,46 @@ async def test_autopilot_run_from_first_swipe_to_handoffs(stage):
     assert world.chats["tetiana"].messages[-1].ai is False
 
 
-@pytest.mark.parametrize("reply_delay", [0.05, 0.4, 1.5])
-async def test_reply_is_noticed_even_if_the_chat_is_still_open(stage, reply_delay):
-    """The site marks such a message as read at once, so there is no badge to go by."""
-    world, copilot, api = stage
-    world.deck = [p for p in world.deck if p["id"] == "tetiana"]
-    world.reply_delay = reply_delay
-    await copilot.store.set_mode(Mode.AUTOPILOT)
-    await api.post("/api/start")
+async def like_emma(copilot):
+    await copilot.page.get_by_test_id("like").click()
+    await copilot.page.get_by_test_id("modal").wait_for()
 
-    async def handoff():
-        return (await api.get("/api/state")).json()["handoffs"]
 
-    assert (await until(handoff, timeout=10))[0]["kind"] == "bot_question"
+async def test_message_read_by_the_open_page_is_still_found(stage):
+    """If a chat is open, the site marks a new message as read at once: no badge, no dot."""
+    world, copilot, _ = stage
+    site = copilot.platform
+    await like_emma(copilot)
+    assert await site.waiting_chats() == ["emma"]
+    await site.read_chat("emma")
+    await site.send("emma", "Hi!", True, None)
+
+    async def read_by_page():
+        chat = world.chats["emma"]
+        return len(chat.messages) == 2 and not chat.unread
+
+    await until(read_by_page)
+    await asyncio.sleep(1.2)  # let the page refresh, so that the badge is gone for sure
+    assert await copilot.page.locator(".badge").count() == 0
+    assert await site.waiting_chats() == ["emma"]
+    await site.read_chat("emma")
+    assert await site.waiting_chats() == []
+
+
+async def test_nothing_is_sent_if_they_write_while_we_type(stage):
+    world, copilot, _ = stage
+    site = copilot.platform
+    await like_emma(copilot)
+    await site.waiting_chats()
+    await site.send("emma", "Hi!", True, None)
+
+    async def replied():
+        return len(await site.read_chat("emma")) == 2
+
+    await until(replied)
+    with pytest.raises(Overtaken):
+        await site.send("emma", "Too late", True, "m1")
+    assert [m.text for m in world.chats["emma"].messages if m.author == "me"] == ["Hi!"]
 
 
 async def test_drafts_wait_for_a_decision(stage):

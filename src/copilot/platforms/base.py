@@ -10,6 +10,10 @@ class SignedOut(Exception):
     """The site ended the session. The engine signs in again and carries on."""
 
 
+class Overtaken(Exception):
+    """They wrote something new before our message went out. Nothing was sent."""
+
+
 class DatingPlatform(Protocol):
     async def sign_in(self) -> None: ...
 
@@ -24,4 +28,5 @@ class DatingPlatform(Protocol):
 
     async def read_chat(self, chat_id: str) -> Sequence[Message]: ...
 
-    async def send(self, chat_id: str, text: str, by_ai: bool) -> None: ...
+    async def send(self, chat_id: str, text: str, by_ai: bool, reply_to: str | None) -> None:
+        """Send, or raise Overtaken if `reply_to` is no longer their newest message."""

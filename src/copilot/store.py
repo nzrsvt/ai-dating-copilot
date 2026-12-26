@@ -7,7 +7,7 @@ from sqlalchemy import ForeignKey, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, mapped_column
 
-from .domain import Mode, Person
+from .domain import Actor, Mode, Person
 
 
 def now() -> str:
@@ -60,7 +60,8 @@ class Draft(Base):
     reply_to: Mapped[str]
     text: Mapped[str]
     reason: Mapped[str]
-    by_ai: Mapped[bool]
+    author: Mapped[str]  # who came up with the text
+    marked: Mapped[bool]  # shown on the site as written by AI
     state: Mapped[str]
 
 
@@ -76,6 +77,7 @@ class Event(Base):
     kind: Mapped[str]
     title: Mapped[str]
     detail: Mapped[str] = mapped_column(default="")
+    actor: Mapped[str] = mapped_column(default=Actor.COPILOT)
     at: Mapped[str] = mapped_column(default_factory=now)
 
 
@@ -101,8 +103,16 @@ class Store:
         return Mode(row.value) if row else Mode.DRAFTS
 
     async def set_mode(self, mode: Mode) -> None:
+        """Replies that are ready but not sent yet follow the new mode too."""
+        autopilot = mode is Mode.AUTOPILOT
+        states = (DraftState.WAITING, DraftState.APPROVED)
+        old, new = states if autopilot else states[::-1]
         async with self._session.begin() as session:
             await session.merge(Setting("mode", mode))
+            query = update(Draft).where(Draft.state == old, Draft.author == Actor.COPILOT)
+            if not autopilot:  # what a person has approved stays approved
+                query = query.where(Draft.marked)
+            await session.execute(query.values(state=new, marked=autopilot))
 
     async def facts(self) -> dict[str, str]:
         async with self._session() as session:
@@ -135,6 +145,10 @@ class Store:
         async with self._session() as session:
             return (await session.scalars(select(ChatRow).where(flag))).all()
 
+    async def draft(self, draft_id: int) -> Draft | None:
+        async with self._session() as session:
+            return await session.get(Draft, draft_id)
+
     async def drafts(self, state: DraftState) -> Sequence[Draft]:
         async with self._session() as session:
             query = select(Draft).where(Draft.state == state).order_by(Draft.id)
@@ -150,11 +164,16 @@ class Store:
             return result.first() is not None
 
     async def drop_drafts(self, chat_id: str) -> None:
+        """Forget our own suggestions. What a person wrote is never dropped."""
         async with self._session.begin() as session:
             open_states = (DraftState.WAITING, DraftState.APPROVED)
             await session.execute(
                 update(Draft)
-                .where(Draft.chat_id == chat_id, Draft.state.in_(open_states))
+                .where(
+                    Draft.chat_id == chat_id,
+                    Draft.state.in_(open_states),
+                    Draft.author == Actor.COPILOT,
+                )
                 .values(state=DraftState.DROPPED)
             )
 

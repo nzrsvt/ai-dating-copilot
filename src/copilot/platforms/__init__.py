@@ -1,3 +1,3 @@
-from .base import DatingPlatform, SignedOut
+from .base import DatingPlatform, Overtaken, SignedOut
 
-__all__ = ["DatingPlatform", "SignedOut"]
+__all__ = ["DatingPlatform", "Overtaken", "SignedOut"]

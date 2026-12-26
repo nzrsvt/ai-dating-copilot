@@ -1,13 +1,15 @@
 """The engine against a site made of plain Python objects."""
 
+import asyncio
+
 import pytest
 
 from copilot.brain import OfflineBrain
 from copilot.config import DEMO_ME
-from copilot.domain import Handoff, Message, Mode, Person
+from copilot.domain import Actor, Handoff, Message, Mode, Person
 from copilot.engine import Engine
-from copilot.platforms import SignedOut
-from copilot.store import DraftState, Store
+from copilot.platforms import Overtaken, SignedOut
+from copilot.store import Draft, DraftState, Store
 
 
 def person(name="Emma", interests=("hiking",)):
@@ -20,6 +22,7 @@ class FakeSite:
         self.chats: dict[str, list[Message]] = {}
         self.ai_marks = []
         self.lost_after_send = False
+        self.while_typing = None
 
     async def sign_in(self):
         pass
@@ -39,7 +42,13 @@ class FakeSite:
     async def read_chat(self, chat_id):
         return list(self.chats[chat_id])
 
-    async def send(self, chat_id, text, by_ai):
+    async def send(self, chat_id, text, by_ai, reply_to):
+        if self.while_typing:
+            self.says(chat_id, self.while_typing)
+            self.while_typing = None
+        theirs = [m.id for m in self.chats[chat_id] if not m.mine]
+        if reply_to is not None and theirs and theirs[-1] != reply_to:
+            raise Overtaken
         self.ai_marks.append(by_ai)
         self._add(chat_id, True, text)
         if self.lost_after_send:
@@ -128,7 +137,7 @@ async def test_missing_fact_is_asked_once_and_then_remembered(start, store):
     assert chat.quote == "Do you have any pets?"
 
     await store.set_fact("pets", "I have a cat called Pixel.")
-    await store.update_chat("emma", handoff=None, needs_human=False, revisit=True, seen="")
+    await store.update_chat("emma", handoff=None, needs_human=False, revisit=True)
     site.says("olha", "Any pets?")
     await settle(engine)
     assert "Pixel" in site.chats["emma"][-1].text
@@ -162,15 +171,134 @@ async def test_late_draft_is_rethought_when_they_write_again(start, store):
     assert "espresso" in new.text
 
 
-async def test_no_double_message_when_the_session_ends_after_sending(start, store):
+async def test_session_lost_after_sending_is_neither_repeated_nor_misreported(start, store):
     await store.set_mode(Mode.AUTOPILOT)
     site, engine = start(person())
     site.lost_after_send = True
     with pytest.raises(SignedOut):
         await settle(engine)
+    site.says("emma", "Nice to hear from you!")  # she has already replied when we are back
     await settle(engine)
-    assert len(site.chats["emma"]) == 1
-    assert await store.drafts(DraftState.APPROVED) == []
+    assert [m.text for m in site.chats["emma"] if m.mine].count(site.chats["emma"][0].text) == 1
+    totals = await store.totals()
+    assert "stale" not in totals
+    assert totals["sent"] == len(site.ai_marks)
+
+
+async def test_bot_question_asked_while_we_were_typing_is_not_skipped(start, store):
+    await store.set_mode(Mode.AUTOPILOT)
+    site, engine = start(person())
+    site.while_typing = "Wait, are you a bot?"
+    await settle(engine)
+    assert not any(m.mine for m in site.chats["emma"])
+    assert [c.handoff for c in await store.handoffs()] == [Handoff.BOT_QUESTION]
+
+
+async def test_bot_question_that_slipped_in_right_before_our_message(start, store):
+    await store.set_mode(Mode.AUTOPILOT)
+    site, engine = start(person())
+    await settle(engine)
+    site.says("emma", "Are you a bot?")
+    site._add("emma", True, "A message that crossed with hers")
+    await store.update_chat("emma", revisit=True)
+    await settle(engine)
+    assert [c.handoff for c in await store.handoffs()] == [Handoff.BOT_QUESTION]
+
+
+async def test_what_a_person_wrote_is_sent_even_if_they_write_again(start, store):
+    await store.set_mode(Mode.AUTOPILOT)
+    site, engine = start(person())
+    await settle(engine)
+    site.says("emma", "Shall we meet?")
+    await settle(engine)
+    [chat] = await store.handoffs()
+    words = Draft("emma", chat.seen, "Saturday!", "", Actor.PERSON, False, DraftState.APPROVED)
+    await store.add(words)
+    await store.update_chat("emma", needs_human=False)
+    site.says("emma", "Or Sunday?")
+    await settle(engine)
+    assert "Saturday!" in [m.text for m in site.chats["emma"]]
+    assert [c.quote for c in await store.handoffs()] == ["Or Sunday?"]
+
+
+async def test_waiting_drafts_follow_a_change_of_mode(start, store):
+    site, engine = start(person())
+    await settle(engine)
+    await store.set_mode(Mode.AUTOPILOT)
+    await settle(engine)
+    assert site.ai_marks == [True]
+
+
+async def test_leaving_autopilot_holds_back_what_is_not_sent_yet(start, store):
+    await store.set_mode(Mode.AUTOPILOT)
+    site, engine = start(person())
+    while not await store.drafts(DraftState.APPROVED):
+        await engine.step()
+    await store.set_mode(Mode.DRAFTS)
+    await settle(engine)
+    assert site.chats["emma"] == []
+    assert len(await store.drafts(DraftState.WAITING)) == 1
+
+
+async def test_skipped_reply_is_not_suggested_again(start, store):
+    site, engine = start(person())
+    await settle(engine)
+    [draft] = await store.drafts(DraftState.WAITING)
+    await store.move_draft(draft.id, DraftState.WAITING, DraftState.DROPPED)
+    await settle(engine)
+    assert await store.drafts(DraftState.WAITING) == []
+
+
+async def test_it_does_not_repeat_itself(start, store):
+    await store.set_mode(Mode.AUTOPILOT)
+    site, engine = start(person(interests=("hiking", "coffee")))
+    await settle(engine)
+    for _ in range(4):
+        site.says("emma", "Nice.")
+        await settle(engine)
+    mine = [m.text for m in site.chats["emma"] if m.mine]
+    assert len(mine) == len(set(mine)) == 2
+
+
+async def test_swipe_counts_even_if_the_session_ends_right_after_it(start, store):
+    site, engine = start(person(), person("Kate", ("cars",)))
+    real = site.swipe
+
+    async def swipe_then_lose(who, like):
+        await real(who, like)
+        site.swipe = real
+        raise SignedOut
+
+    site.swipe = swipe_then_lose
+    with pytest.raises(SignedOut):
+        await engine.step()
+    await settle(engine)
+    totals = await store.totals()
+    assert (totals["like"], totals["pass"]) == (1, 1)
+    assert len(await store.drafts(DraftState.WAITING)) == 1  # the match was found in the chat list
+
+
+async def test_failed_sign_in_is_retried(start, store):
+    site, engine = start(person())
+    attempts = []
+
+    async def sign_in():
+        attempts.append(1)
+        if len(attempts) < 2:
+            raise TimeoutError
+
+    async def lost():
+        site.waiting_chats = nothing_unread
+        raise SignedOut
+
+    site.sign_in, site.waiting_chats = sign_in, lost
+    engine.start()
+    loop = asyncio.create_task(engine.run(idle=0.01))
+    async with asyncio.timeout(5):
+        while not (await store.totals()).get("deck"):
+            await asyncio.sleep(0.01)
+    loop.cancel()
+    assert len(attempts) == 2
 
 
 async def test_message_survives_a_failure_while_thinking(start, store):

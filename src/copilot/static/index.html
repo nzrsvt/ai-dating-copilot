@@ -6,7 +6,7 @@
 <title>Dating copilot</title>
 <link rel="icon" href="data:,">
 <style>
-:root{--ink:#16203A;--soft:#5E6A85;--line:#D9DFEB;--bg:#EEF1F7;--card:#fff;--pen:#2B59FF;--alert:#B4412A;--alert-bg:#FFF1EC;--ok:#1C7A55}
+:root{--ink:#16203A;--soft:#5E6A85;--line:#D9DFEB;--bg:#EEF1F7;--card:#fff;--pen:#2B59FF;--alert:#B4412A;--alert-bg:#FFF1EC;--ok:#1C7A55;--you:#A85B00}
 *{box-sizing:border-box;margin:0}
 body{font:15px/1.5 "Inter","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink);min-height:100vh}
 button,input,textarea{font:inherit;color:inherit}
@@ -37,7 +37,11 @@ textarea,input{width:100%;border:1px solid var(--line);border-radius:8px;padding
 .feed{list-style:none;padding:0;border-left:2px solid var(--line);margin-left:5px}
 .feed li{position:relative;padding:0 0 15px 20px}
 .feed li::before{content:"";position:absolute;left:-7px;top:6px;width:12px;height:12px;border-radius:50%;background:var(--card);border:3px solid var(--soft)}
-.feed .like::before,.feed .match::before,.feed .sent::before,.feed .draft::before{border-color:var(--pen)}
+.who{display:inline-block;font-size:12px;border-radius:5px;padding:0 7px;margin-right:8px;background:#E3EAFF;color:#1D43C9}
+.feed .by-copilot::before{border-color:var(--pen)}
+.feed .by-person{background:linear-gradient(90deg,#FFF3D6,#FFF3D600);border-radius:8px}
+.feed .by-person .who{background:var(--you);color:#fff}
+.feed .by-person::before{border-color:var(--you);background:var(--you)}
 .feed .handoff::before,.feed .error::before{border-color:var(--alert)}
 .feed p{color:var(--soft)}
 .feed time{float:right;color:var(--soft);font-variant-numeric:tabular-nums;font-size:13px}
@@ -70,10 +74,10 @@ async function call(method, path, body) {
 
 const handoff = h => {
   const fact = h.kind === "missing_fact";
-  const box = h.kind === "scam" ? "" : `<input data-text aria-label="Your answer" placeholder="${fact ? "Your answer. It will be remembered." : `Write to ${esc(h.name)} yourself`}">`;
-  const buttons = h.kind === "scam" ? `<button class="main" data-do="dismiss">Stop this chat</button><button data-do="give_back">Not a scam</button>`
-    : fact ? `<button class="main" data-do="answer">Remember and reply</button><button data-do="dismiss">I will handle it</button>`
-    : `<button class="main" data-do="reply">Send</button><button data-do="give_back">Give back to copilot</button>`;
+  const box = h.kind === "scam" ? "" : `<input data-text aria-label="Your answer" placeholder="${fact ? "Your answer" : `Write to ${esc(h.name)} yourself`}">`;
+  const buttons = h.kind === "scam" ? `<button class="main" data-do="dismiss">Stop this chat</button><button data-do="not_scam">Not a scam</button>`
+    : fact ? `<button class="main" data-do="answer">Remember and let it reply</button><button data-do="reply" data-back>Send just this once</button>`
+    : `<button class="main" data-do="reply">Send</button><button data-do="reply" data-back>Send and let copilot continue</button><button data-do="dismiss">Ignore</button>`;
   return `<div class="item alert" data-kind="handoffs" data-id="${esc(h.chat_id)}" data-testid="handoff"><h3>${esc(h.name)} ${TITLES[h.kind]}</h3><q>${esc(h.quote)}</q>${box}<div class="actions">${buttons}</div></div>`;
 };
 const draft = d => `<div class="item" data-kind="drafts" data-id="${d.id}" data-testid="draft"><h3>Reply to ${esc(d.name)}</h3><span class="why">${esc(d.reason)}</span>
@@ -98,7 +102,7 @@ async function load() {
       if (focused?.dataset.id === id) { f.focus(); f.setSelectionRange(old?.[2] ?? 0, old?.[2] ?? 0); }
     });
   }
-  $("feed").innerHTML = state.events.map(e => `<li class="${e.kind}"><time>${new Date(e.at).toLocaleTimeString([], {hour12: false})}</time><strong>${esc(e.title)}</strong>${e.detail ? `<p>${esc(e.detail)}</p>` : ""}</li>`).join("") || `<li>Press Start and watch.</li>`;
+  $("feed").innerHTML = state.events.map(e => `<li class="${e.kind} by-${e.actor}"><time>${new Date(e.at).toLocaleTimeString([], {hour12: false})}</time><b class="who">${e.actor === "person" ? "You" : "Copilot"}</b><strong>${esc(e.title)}</strong>${e.detail ? `<p>${esc(e.detail)}</p>` : ""}</li>`).join("") || `<li>Press Start and watch.</li>`;
   $("facts").innerHTML = Object.entries({name: state.me.name, city: state.me.city, work: state.me.job, ...state.me.facts}).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
 }
 
@@ -110,7 +114,7 @@ $("queue").onclick = event => {
   const text = field?.value.trim();
   if (["reply", "answer", "approve"].includes(action) && !text) return field.focus();
   button.disabled = true;
-  call("POST", `${item.dataset.kind}/${encodeURIComponent(item.dataset.id)}`, {action, text: text || null}).finally(() => button.disabled = false);
+  call("POST", `${item.dataset.kind}/${encodeURIComponent(item.dataset.id)}`, {action, text: text || null, ...(item.dataset.kind === "handoffs" && {give_back: "back" in button.dataset})}).finally(() => button.disabled = false);
 };
 new EventSource("/api/changes").onmessage = load;
 </script>

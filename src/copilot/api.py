@@ -8,9 +8,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from .domain import Handoff, Me, Mode
+from .domain import Actor, Handoff, Me, Mode
 from .engine import Engine
-from .store import Draft, DraftState, Store
+from .store import Draft, DraftState, Event, Store
 
 STATIC = Path(__file__).with_name("static")
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -59,14 +59,16 @@ class DraftDecision(BaseModel):
 
 
 class HandoffDecision(BaseModel):
-    action: Literal["reply", "answer", "give_back", "dismiss"]
+    action: Literal["reply", "answer", "not_scam", "dismiss"]
     text: Text | None = None
+    give_back: bool = Field(default=False, description="Let the copilot carry on after a reply")
 
 
 def create_dashboard(engine: Engine, store: Store, me: Me, changes: Changes) -> FastAPI:
     app = FastAPI(title="AI dating copilot")
 
-    def changed() -> None:
+    async def changed(title: str, detail: str = "", kind: str = "decision") -> None:
+        await store.add(Event(kind, title, detail, actor=Actor.PERSON))
         engine.wake()
         changes.announce()
 
@@ -93,7 +95,14 @@ def create_dashboard(engine: Engine, store: Store, me: Me, changes: Changes) -> 
                 for c in await store.handoffs()
             ],
             "events": [
-                {"id": e.id, "at": e.at, "kind": e.kind, "title": e.title, "detail": e.detail}
+                {
+                    "id": e.id,
+                    "at": e.at,
+                    "kind": e.kind,
+                    "actor": e.actor,
+                    "title": e.title,
+                    "detail": e.detail,
+                }
                 for e in await store.events()
             ],
             "totals": await store.totals(),
@@ -106,55 +115,74 @@ def create_dashboard(engine: Engine, store: Store, me: Me, changes: Changes) -> 
     @app.post("/api/start", status_code=204)
     async def start() -> None:
         engine.start()
-        changed()
+        await changed("Started the copilot")
 
     @app.post("/api/pause", status_code=204)
     async def pause() -> None:
         engine.pause()
-        changed()
+        await changed("Paused the copilot")
 
     @app.put("/api/mode", status_code=204)
     async def set_mode(change: ModeChange) -> None:
+        if change.mode is await store.mode():
+            return
         await store.set_mode(change.mode)
-        changed()
+        autopilot = change.mode is Mode.AUTOPILOT
+        await changed("Switched to autopilot" if autopilot else "Switched to approving messages")
 
     @app.post("/api/drafts/{draft_id}", status_code=204)
     async def decide(draft_id: int, decision: DraftDecision) -> None:
+        draft = await store.draft(draft_id)
+        chat = await store.chat(draft.chat_id) if draft else None
+        if draft is None or chat is None:
+            raise HTTPException(404, "No such draft")
+        edited = decision.text is not None and decision.text != draft.text
         if decision.action == "reject":
-            done = await store.move_draft(draft_id, DraftState.WAITING, DraftState.DROPPED)
+            state, more, title = DraftState.DROPPED, {}, f"Skipped the reply to {chat.name}"
+        elif edited:
+            more = {"text": decision.text}
+            state, title = DraftState.APPROVED, f"Rewrote and approved the reply to {chat.name}"
         else:
-            edited = {"text": decision.text} if decision.text else {}
-            done = await store.move_draft(
-                draft_id, DraftState.WAITING, DraftState.APPROVED, **edited
-            )
-        if not done:
+            state, more, title = DraftState.APPROVED, {}, f"Approved the reply to {chat.name}"
+        if not await store.move_draft(draft_id, DraftState.WAITING, state, **more):
             raise HTTPException(409, "This draft is no longer waiting")
-        changed()
+        await changed(title)
 
     @app.post("/api/handoffs/{chat_id}", status_code=204)
     async def resolve(chat_id: str, decision: HandoffDecision) -> None:
         chat = await store.chat(chat_id)
         if chat is None or not chat.needs_human:
             raise HTTPException(409, "Nothing is waiting in this chat")
-        if decision.action in ("reply", "answer") and not decision.text:
+        text = decision.text or ""
+        needs = {"answer": Handoff.MISSING_FACT, "not_scam": Handoff.SCAM}.get(decision.action)
+        if needs and chat.handoff != needs:
+            raise HTTPException(422, "This does not fit the situation")
+        if decision.action in ("reply", "answer") and not text:
             raise HTTPException(422, "Text is required")
-        if decision.action == "answer" and chat.handoff != Handoff.MISSING_FACT:
-            raise HTTPException(422, "Only a missing fact can be answered")
 
-        update: dict[str, Any] = {"needs_human": False}
-        if decision.action == "answer":
-            # Remembered for good, so nobody has to answer the same question twice.
-            await store.set_fact(chat.topic, decision.text or "")
-            update |= {"handoff": None, "revisit": True, "seen": ""}
-        elif decision.action == "give_back":
-            update |= {"handoff": None}
-        elif decision.action == "reply":
-            text, reason = decision.text or "", "Written by you"
-            await store.add(
-                Draft(chat_id, chat.seen, text, reason, by_ai=False, state=DraftState.APPROVED)
-            )
-        await store.update_chat(chat_id, **update)
-        changed()
+        back_to_copilot = {"handoff": None, "needs_human": False}
+        match decision.action:
+            case "answer":
+                # Remembered for good, so nobody has to answer the same question twice.
+                await store.set_fact(chat.topic, text)
+                await store.update_chat(chat_id, revisit=True, **back_to_copilot)
+                await changed(f"Told the copilot what to answer {chat.name}", text)
+            case "not_scam":
+                await store.update_chat(chat_id, revisit=True, **back_to_copilot)
+                await changed(f"Said that {chat.name} is not a scammer")
+            case "reply":
+                state = DraftState.APPROVED
+                await store.add(
+                    Draft(chat_id, chat.seen, text, "", Actor.PERSON, marked=False, state=state)
+                )
+                after = back_to_copilot if decision.give_back else {"needs_human": False}
+                await store.update_chat(chat_id, **after)
+                more = ", then gave the chat back" if decision.give_back else ""
+                await changed(f"Answered {chat.name}{more}", text)
+            case "dismiss":
+                await store.update_chat(chat_id, needs_human=False)
+                stopped = chat.handoff == Handoff.SCAM
+                await changed(f"{'Stopped' if stopped else 'Ignored'} the chat with {chat.name}")
 
     return app
 

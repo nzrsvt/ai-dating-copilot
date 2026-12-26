@@ -48,6 +48,7 @@ async def serving(app: FastAPI, host: str, port: int) -> AsyncIterator[None]:
 class Copilot:
     engine: Engine
     store: Store
+    platform: MeadowPlatform
     page: Page
 
 
@@ -83,7 +84,7 @@ async def running_copilot(
             await platform.sign_in()
             loop = asyncio.create_task(engine.run())
             try:
-                yield Copilot(engine, store, page)
+                yield Copilot(engine, store, platform, page)
             finally:
                 changes.close()
                 loop.cancel()
