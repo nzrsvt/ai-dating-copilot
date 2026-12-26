@@ -106,7 +106,7 @@ class World:
                 {
                     "person": self.public(chat.persona),
                     "unread": chat.unread,
-                    "last": chat.messages[-1].text if chat.messages else None,
+                    "last": asdict(chat.messages[-1]) if chat.messages else None,
                 }
                 for chat in reversed(self.chats.values())
             ],

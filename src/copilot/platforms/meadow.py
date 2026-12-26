@@ -2,7 +2,7 @@
 
 from collections.abc import Awaitable, Sequence
 
-from playwright.async_api import Page, expect
+from playwright.async_api import Locator, Page, expect
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from ..domain import Message, Person
@@ -14,7 +14,10 @@ class MeadowPlatform:
     def __init__(self, page: Page, human: Human, url: str, email: str, password: str) -> None:
         self._page, self._human = page, human
         self._url, self._email, self._password = url, email, password
-        self._check_chats = True  # the tab badge counts unread messages but not new matches
+        # The tab badge misses two things: new matches, and messages that arrive while their chat
+        # is open, because the site marks those as read at once. Hence a look at the list as well.
+        self._check_chats = True
+        self._last_read: dict[str, str] = {}
         page.set_default_timeout(8000)
 
     async def sign_in(self) -> None:
@@ -69,13 +72,20 @@ class MeadowPlatform:
         for row in await rows.all():
             unread = await row.get_attribute("data-unread") == "true"
             unopened = await row.get_attribute("data-empty") == "true"
-            if unread or unopened:
-                found.append(await row.get_attribute("data-chat") or "")
+            chat_id = await row.get_attribute("data-chat") or ""
+            if unread or unopened or await self._missed(chat_id, row):
+                found.append(chat_id)
         return found
+
+    async def _missed(self, chat_id: str, row: Locator) -> bool:
+        last = row.get_by_test_id("last")
+        if chat_id not in self._last_read or await last.get_attribute("data-author") == "me":
+            return False
+        return await last.inner_text() != self._last_read[chat_id]
 
     async def read_chat(self, chat_id: str) -> Sequence[Message]:
         await self._open_chat(chat_id)
-        return [
+        messages = [
             Message(
                 id=await item.get_attribute("data-id") or "",
                 mine=await item.get_attribute("data-author") == "me",
@@ -83,6 +93,8 @@ class MeadowPlatform:
             )
             for item in await self._page.get_by_test_id("message").all()
         ]
+        self._last_read[chat_id] = messages[-1].text if messages else ""
+        return messages
 
     async def send(self, chat_id: str, text: str, by_ai: bool) -> None:
         await self._open_chat(chat_id)
@@ -104,6 +116,7 @@ class MeadowPlatform:
     async def _open_chat(self, chat_id: str) -> None:
         log = self._page.locator(f'[data-testid="log"][data-chat-id="{chat_id}"]')
         await self._settle()
+        self._check_chats = True
         if not await log.count():
             await self._open_tab("chats")
             if await self._page.get_by_test_id("back").count():

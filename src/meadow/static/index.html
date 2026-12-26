@@ -123,7 +123,7 @@ function discover() {
 
 const chats = () => ui.data.chats.length ? ui.data.chats.map(c => `<button class="row ${c.unread ? "unread" : ""}"
     data-chat="${c.person.id}" data-testid="chat-row" data-unread="${c.unread}" data-empty="${c.last === null}">${portrait(c.person)}
-    <div><strong>${esc(c.person.name)}</strong><p>${esc(c.last ?? "You matched. Say hello!")}</p></div>${c.unread ? '<span class="dot"></span>' : ""}</button>`).join("")
+    <div><strong>${esc(c.person.name)}</strong><p>${c.last ? (c.last.author === "me" ? "You: " : "") + `<span data-testid="last" data-author="${c.last.author}">${esc(c.last.text)}</span>` : "You matched. Say hello!"}</p></div>${c.unread ? '<span class="dot"></span>' : ""}</button>`).join("")
   : `<p class="empty">No matches yet.</p>`;
 
 function chat() {

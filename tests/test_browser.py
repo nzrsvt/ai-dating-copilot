@@ -83,6 +83,21 @@ async def test_autopilot_run_from_first_swipe_to_handoffs(stage):
     assert world.chats["tetiana"].messages[-1].ai is False
 
 
+@pytest.mark.parametrize("reply_delay", [0.05, 0.4, 1.5])
+async def test_reply_is_noticed_even_if_the_chat_is_still_open(stage, reply_delay):
+    """The site marks such a message as read at once, so there is no badge to go by."""
+    world, copilot, api = stage
+    world.deck = [p for p in world.deck if p["id"] == "tetiana"]
+    world.reply_delay = reply_delay
+    await copilot.store.set_mode(Mode.AUTOPILOT)
+    await api.post("/api/start")
+
+    async def handoff():
+        return (await api.get("/api/state")).json()["handoffs"]
+
+    assert (await until(handoff, timeout=10))[0]["kind"] == "bot_question"
+
+
 async def test_drafts_wait_for_a_decision(stage):
     world, _, api = stage
     await api.post("/api/start")
