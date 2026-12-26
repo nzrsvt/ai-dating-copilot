@@ -14,7 +14,10 @@ from .domain import Me, Message, Person, Reply, Verdict
 class Brain(Protocol):
     async def judge(self, me: Me, person: Person) -> Verdict: ...
 
-    async def reply(self, me: Me, person: Person, history: Sequence[Message]) -> Reply: ...
+    async def reply(
+        self, me: Me, person: Person, history: Sequence[Message], trusted: bool = False
+    ) -> Reply:
+        """`trusted` means our human has checked that this person is not a scammer."""
 
 
 # What a question can be about, and the words that give it away.
@@ -43,7 +46,9 @@ class OfflineBrain:
             return Verdict(True, f"You both like {' and '.join(shared)}")
         return Verdict(False, f"Nothing in common: {', '.join(person.interests)}")
 
-    async def reply(self, me: Me, person: Person, history: Sequence[Message]) -> Reply:
+    async def reply(
+        self, me: Me, person: Person, history: Sequence[Message], trusted: bool = False
+    ) -> Reply:
         said = " ".join(m.text for m in history if m.mine)
         shared = [i for i in person.interests if i in me.interests and i in _QUESTIONS]
         fresh = next((i for i in shared if _QUESTIONS[i] not in said), "")

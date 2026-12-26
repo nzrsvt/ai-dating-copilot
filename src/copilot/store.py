@@ -43,6 +43,8 @@ class ChatRow(Base):
     # While a handoff is set, the chat belongs to the person and the copilot does not write.
     handoff: Mapped[str | None] = mapped_column(default=None)
     quote: Mapped[str] = mapped_column(default="")
+    last: Mapped[str] = mapped_column(default="")  # newest message, for the overview
+    trusted: Mapped[bool] = mapped_column(default=False)  # the person said it is not a scam
     topic: Mapped[str] = mapped_column(default="")  # the fact that is missing
     needs_human: Mapped[bool] = mapped_column(default=False)  # shown in the queue
     revisit: Mapped[bool] = mapped_column(default=False)  # look again even if nothing is unread
@@ -137,6 +139,10 @@ class Store:
 
     async def handoffs(self) -> Sequence[ChatRow]:
         return await self._chats(ChatRow.needs_human)
+
+    async def talks(self) -> Sequence[ChatRow]:
+        """Everyone we have a chat with, not just people we have swiped."""
+        return await self._chats(ChatRow.seen != "")
 
     async def to_revisit(self) -> Sequence[ChatRow]:
         return await self._chats(ChatRow.revisit)

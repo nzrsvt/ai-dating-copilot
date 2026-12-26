@@ -45,7 +45,19 @@ textarea,input{width:100%;border:1px solid var(--line);border-radius:8px;padding
 .feed .handoff::before,.feed .error::before{border-color:var(--alert)}
 .feed p{color:var(--soft)}
 .feed time{float:right;margin-left:12px;color:var(--soft);font-variant-numeric:tabular-nums;font-size:13px}
-.facts{margin-top:30px}
+.now{background:var(--pen);color:#fff;border-radius:12px;padding:14px 18px;margin-bottom:20px}
+.now.idle{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.now strong{display:block;font-size:20px;line-height:1.3}
+.counts{opacity:.85}
+#queue:empty+h2{margin-top:0}
+.chats{list-style:none;padding:0;background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:20px}
+.chats li{padding:9px 16px;border-top:1px solid var(--line)}
+.chats li:first-child{border:0}
+.chats p{color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag{float:right;font-size:12px;font-weight:600;border-radius:5px;padding:1px 8px;margin-left:10px;background:#E3EAFF;color:#1D43C9}
+.tag.human{background:#FFF3D6;color:#8A4A00}
+.tag.off{background:var(--bg);color:var(--soft)}
+summary{cursor:pointer;font-weight:600;margin-bottom:10px}
 dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px}
 dt{color:var(--soft);max-width:190px}
 dd{margin:0}
@@ -56,9 +68,10 @@ dd{margin:0}
   <div class="modes" role="group" aria-label="Mode"><button data-mode="drafts">I approve messages</button><button data-mode="autopilot">Autopilot</button></div>
   <button id="toggle" class="main"></button></header>
 <main>
-  <section><h2>Needs you</h2><div id="queue"></div>
-    <div class="facts"><h2>What it knows about you</h2><dl id="facts"></dl></div></section>
-  <section><h2>What it is doing</h2><ol class="feed" id="feed"></ol></section>
+  <section><div class="now" id="now"></div><div id="queue"></div>
+    <h2>Chats</h2><ul class="chats" id="chats"></ul>
+    <details><summary>What it knows about you</summary><dl id="facts"></dl></details></section>
+  <section><h2>What happened</h2><ol class="feed" id="feed"></ol></section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -90,11 +103,11 @@ async function load() {
   $("toggle").textContent = state.running ? "Pause" : "Start";
   document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === state.mode));
   const html = state.handoffs.map(handoff).join("") + state.drafts.map(draft).join("");
-  if (html !== queueHtml || !$("queue").innerHTML) {
+  if (html !== queueHtml) {
     // Keep what the person is typing when something else in the queue changes.
     const typed = {}, focused = document.activeElement?.closest?.("[data-id]");
     document.querySelectorAll("#queue [data-text]").forEach(f => typed[f.closest("[data-id]").dataset.id] = [f.value, f.defaultValue, f.selectionStart]);
-    $("queue").innerHTML = html || `<p class="none">Nothing right now.</p>`;
+    $("queue").innerHTML = html || "";
     queueHtml = html;
     document.querySelectorAll("#queue [data-text]").forEach(f => {
       const {id} = f.closest("[data-id]").dataset, old = typed[id];
@@ -102,6 +115,11 @@ async function load() {
       if (focused?.dataset.id === id) { f.focus(); f.setSelectionRange(old?.[2] ?? 0, old?.[2] ?? 0); }
     });
   }
+  const t = state.totals, count = (n, word) => `${n || 0} ${word}${n === 1 ? "" : "s"}`;
+  $("now").innerHTML = `<strong>${esc(state.activity)}</strong><span class="counts">${count((t.like || 0) + (t.pass || 0), "swipe")}, ${t.match || 0} ${t.match === 1 ? "match" : "matches"}, ${count(t.sent, "message")}</span>`;
+  $("now").classList.toggle("idle", !state.running);
+  const tone = {"Needs you": "human", "You are talking": "human", "Reply ready": "human", Stopped: "off"};
+  $("chats").innerHTML = state.chats.map(c => `<li><span class="tag ${tone[c.status] ?? ""}">${c.status}</span><strong>${esc(c.name)}</strong><p>${esc(c.last || "No messages yet")}</p></li>`).join("") || `<li class="none">No matches yet.</li>`;
   $("feed").innerHTML = state.events.map(e => `<li class="${e.kind} by-${e.actor}"><time>${new Date(e.at).toLocaleTimeString([], {hour12: false})}</time><b class="who">${e.actor === "person" ? "You" : "Copilot"}</b><strong>${esc(e.title)}</strong>${e.detail ? `<p>${esc(e.detail)}</p>` : ""}</li>`).join("") || `<li>Press Start and watch.</li>`;
   $("facts").innerHTML = Object.entries({name: state.me.name, city: state.me.city, work: state.me.job, ...state.me.facts}).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
 }

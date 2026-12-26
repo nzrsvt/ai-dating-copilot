@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .domain import Me
@@ -13,6 +14,10 @@ class Settings(BaseSettings):
     site_url: str = "http://127.0.0.1:8001"
     site_email: str = "demo@meadow.test"
     site_password: str = "meadow-demo"
+
+    # Without a key the copilot uses simple built-in rules.
+    openai_api_key: str = Field(default="", validation_alias="OPENAI_API_KEY", repr=False)
+    model: str = "gpt-5.4-mini"
 
     headless: bool = False
     speed: float = 1.0  # 1 is a relaxed person, 0 removes all pauses

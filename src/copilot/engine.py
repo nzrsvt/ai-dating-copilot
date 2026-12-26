@@ -39,6 +39,7 @@ class Engine:
         self._running = asyncio.Event()
         self._wake = asyncio.Event()
         self._deck_done = False
+        self.activity = "Ready"  # shown on the dashboard
         self._swiping: tuple[Person, Verdict] | None = None  # started, outcome not seen yet
 
     @property
@@ -80,6 +81,7 @@ class Engine:
                     failures = 0
                     await self.note("error", "Paused after three failures in a row")
             if not busy:
+                self._doing("Waiting for replies" if self.running else "Paused")
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(idle * 2**failures):
                         await self._wake.wait()
@@ -92,6 +94,10 @@ class Engine:
         handled = [await self._handle_chat(c) for c in await self._platform.waiting_chats()]
         handled += [await self._handle_chat(c.id) for c in await self._store.to_revisit()]
         return any(handled) or await self._swipe()
+
+    def _doing(self, what: str) -> None:
+        self.activity = what
+        self._on_change()
 
     async def note(self, kind: str, title: str, detail: str = "") -> None:
         await self._store.add(Event(kind, title, detail, actor=Actor.COPILOT))
@@ -113,6 +119,7 @@ class Engine:
             return False
         verdict = await self._brain.judge(await self._about_me(), person)
         await self._store.add_chat(person)
+        self._doing(f"{'Liking' if verdict.like else 'Passing on'} {person.name}")
         self._swiping = person, verdict
         await self._swiped(person, verdict, await self._platform.swipe(person, verdict.like))
         return True
@@ -139,6 +146,8 @@ class Engine:
 
     async def _consider(self, chat: ChatRow, think_again: bool) -> bool:
         history = await self._platform.read_chat(chat.id)
+        if history:
+            await self._store.update_chat(chat.id, last=history[-1].text)
         new = _after(history, chat.seen)
         theirs = [m for m in new if not m.mine]
         marker = _newest_incoming(history)
@@ -158,14 +167,21 @@ class Engine:
 
         # Every new message counts, also one that slipped in just before ours.
         for message in theirs:
-            if alarm := safety.check(message.text):
+            alarm = safety.check(message.text)
+            if alarm and not (alarm.kind is Handoff.SCAM and chat.trusted):
                 await self._hand_over(chat, alarm.kind, message.text, marker)
                 return True
         if history and history[-1].mine:
             await self._store.update_chat(chat.id, seen=marker)
             return False
 
-        reply = await self._brain.reply(await self._about_me(), chat.person(), history)
+        self._doing(f"Thinking what to write to {chat.name}")
+        me = await self._about_me()
+        reply = await self._brain.reply(me, chat.person(), history, chat.trusted)
+        if reply.alarm:
+            # The rules only know the obvious wording. The model is the second pair of eyes.
+            await self._hand_over(chat, reply.alarm, reply.question, marker)
+            return True
         if reply.missing:
             await self._store.update_chat(chat.id, topic=reply.missing)
             await self._hand_over(chat, Handoff.MISSING_FACT, reply.question, marker)
@@ -190,6 +206,7 @@ class Engine:
         )
         await self._store.update_chat(chat.id, seen=marker)
         if not autopilot:
+            self._doing(f"Reply to {chat.name} waits for you")
             await self.note("draft", f"Prepared a reply to {chat.name}", reply.reason)
         return True
 
@@ -197,6 +214,7 @@ class Engine:
         await self._store.update_chat(
             chat.id, handoff=kind, quote=quote, seen=marker, needs_human=True
         )
+        self._doing(f"Needs you in the chat with {chat.name}")
         await self.note("handoff", HANDOFF_TITLES[kind].format(chat.name), quote)
 
     async def _about_me(self) -> Me:
@@ -220,6 +238,7 @@ class Engine:
                 if not by_person and any(not m.mine for m in since):
                     raise Overtaken
                 expected = None if by_person else _newest_incoming(history)
+                self._doing(f"Typing to {chat.name}")
                 await self._platform.send(draft.chat_id, draft.text, draft.marked, expected)
             except Overtaken:
                 await self._store.move_draft(draft.id, DraftState.APPROVED, DraftState.DROPPED)
@@ -228,7 +247,7 @@ class Engine:
                 return
         await self._store.move_draft(draft.id, DraftState.APPROVED, DraftState.SENT)
         # They may have written while we were typing, and our message now hides theirs in the list.
-        await self._store.update_chat(chat.id, revisit=True)
+        await self._store.update_chat(chat.id, revisit=True, last=draft.text)
         title = (
             f"Typed your message to {chat.name}"
             if by_person

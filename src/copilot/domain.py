@@ -60,9 +60,10 @@ class Verdict:
 
 @dataclass(frozen=True)
 class Reply:
-    """A text to send, or the topic the copilot knows nothing about, or neither: stay quiet."""
+    """A text to send, or a reason to call the human. Nothing at all means: stay quiet."""
 
     text: str = ""
     reason: str = ""
     missing: str = ""
-    question: str = ""  # what they asked, when something is missing
+    alarm: Handoff | None = None
+    question: str = ""  # what they wrote, when the human is needed

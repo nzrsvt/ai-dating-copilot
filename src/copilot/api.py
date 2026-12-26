@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from .domain import Actor, Handoff, Me, Mode
 from .engine import Engine
-from .store import Draft, DraftState, Event, Store
+from .store import ChatRow, Draft, DraftState, Event, Store
 
 STATIC = Path(__file__).with_name("static")
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -85,9 +85,15 @@ def create_dashboard(engine: Engine, store: Store, me: Me, changes: Changes) -> 
             drafts.append(
                 {"id": draft.id, "name": chat.name, "text": draft.text, "reason": draft.reason}
             )
+        busy = {str(d["name"]) for d in drafts}
         return {
             "running": engine.running,
+            "activity": engine.activity if engine.running else "Paused",
             "mode": await store.mode(),
+            "chats": [
+                {"name": c.name, "last": c.last, "status": _status(c, busy)}
+                for c in await store.talks()
+            ],
             "me": {**asdict(me), "facts": {**me.facts, **await store.facts()}},
             "drafts": drafts,
             "handoffs": [
@@ -168,7 +174,7 @@ def create_dashboard(engine: Engine, store: Store, me: Me, changes: Changes) -> 
                 await store.update_chat(chat_id, revisit=True, **back_to_copilot)
                 await changed(f"Told the copilot what to answer {chat.name}", text)
             case "not_scam":
-                await store.update_chat(chat_id, revisit=True, **back_to_copilot)
+                await store.update_chat(chat_id, revisit=True, trusted=True, **back_to_copilot)
                 await changed(f"Said that {chat.name} is not a scammer")
             case "reply":
                 state = DraftState.APPROVED
@@ -185,6 +191,14 @@ def create_dashboard(engine: Engine, store: Store, me: Me, changes: Changes) -> 
                 await changed(f"{'Stopped' if stopped else 'Ignored'} the chat with {chat.name}")
 
     return app
+
+
+def _status(chat: ChatRow, with_draft: set[str]) -> str:
+    if chat.needs_human:
+        return "Needs you"
+    if chat.handoff:
+        return "Stopped" if chat.handoff == Handoff.SCAM else "You are talking"
+    return "Reply ready" if chat.name in with_draft else "Copilot is talking"
 
 
 __all__ = ["Changes", "create_dashboard"]
