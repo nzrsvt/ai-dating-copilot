@@ -1,0 +1,63 @@
+"""Shared vocabulary. No browser, database or model details in here."""
+
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+
+class Mode(StrEnum):
+    DRAFTS = "drafts"  # a person approves every message
+    AUTOPILOT = "autopilot"  # messages go out by themselves, marked as written by AI
+
+
+class Handoff(StrEnum):
+    BOT_QUESTION = "bot_question"
+    SCAM = "scam"
+    MEETING = "meeting"
+    CONTACT = "contact"
+    MISSING_FACT = "missing_fact"
+
+
+@dataclass(frozen=True)
+class Person:
+    id: str
+    name: str
+    age: int
+    city: str
+    job: str
+    bio: str
+    interests: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Message:
+    id: str
+    mine: bool
+    text: str
+
+
+@dataclass
+class Me:
+    """Everything the copilot is allowed to say about its human."""
+
+    name: str
+    age: int
+    city: str
+    job: str
+    interests: tuple[str, ...]
+    facts: dict[str, str] = field(default_factory=dict)  # topic -> what to say about it
+
+
+@dataclass(frozen=True)
+class Verdict:
+    like: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class Reply:
+    """Either a text to send, or the topic the copilot knows nothing about."""
+
+    text: str = ""
+    reason: str = ""
+    missing: str = ""
+    question: str = ""  # what they asked, when something is missing

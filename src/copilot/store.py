@@ -1,0 +1,173 @@
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import ForeignKey, func, select, update
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, mapped_column
+
+from .domain import Mode, Person
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+class DraftState(StrEnum):
+    WAITING = "waiting"  # for a person
+    APPROVED = "approved"  # to be typed into the site
+    SENT = "sent"
+    DROPPED = "dropped"  # rejected, or overtaken by a newer message
+
+
+class Base(MappedAsDataclass, DeclarativeBase):
+    pass
+
+
+class Setting(Base):
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(primary_key=True)
+    value: Mapped[str]
+
+
+class ChatRow(Base):
+    __tablename__ = "chats"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    age: Mapped[int]
+    city: Mapped[str]
+    job: Mapped[str]
+    bio: Mapped[str]
+    interests: Mapped[str]
+    # While a handoff is set, the chat belongs to the person and the copilot does not write.
+    handoff: Mapped[str | None] = mapped_column(default=None)
+    quote: Mapped[str] = mapped_column(default="")
+    topic: Mapped[str] = mapped_column(default="")  # the fact that is missing
+    needs_human: Mapped[bool] = mapped_column(default=False)  # shown in the queue
+    revisit: Mapped[bool] = mapped_column(default=False)  # look again even if nothing is unread
+    seen: Mapped[str] = mapped_column(default="")  # last incoming message dealt with
+
+    def person(self) -> Person:
+        interests = tuple(self.interests.split("|"))
+        return Person(self.id, self.name, self.age, self.city, self.job, self.bio, interests)
+
+
+class Draft(Base):
+    __tablename__ = "drafts"
+    id: Mapped[int] = mapped_column(primary_key=True, init=False)
+    chat_id: Mapped[str] = mapped_column(ForeignKey("chats.id"), index=True)
+    reply_to: Mapped[str]
+    text: Mapped[str]
+    reason: Mapped[str]
+    by_ai: Mapped[bool]
+    state: Mapped[str]
+
+
+class Fact(Base):
+    __tablename__ = "facts"
+    topic: Mapped[str] = mapped_column(primary_key=True)
+    answer: Mapped[str]
+
+
+class Event(Base):
+    __tablename__ = "events"
+    id: Mapped[int] = mapped_column(primary_key=True, init=False)
+    kind: Mapped[str]
+    title: Mapped[str]
+    detail: Mapped[str] = mapped_column(default="")
+    at: Mapped[str] = mapped_column(default_factory=now)
+
+
+class Store:
+    def __init__(self, url: str) -> None:
+        self._engine: AsyncEngine = create_async_engine(url)
+        self._session = async_sessionmaker(self._engine, expire_on_commit=False)
+
+    async def open(self) -> None:
+        async with self._engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+    async def close(self) -> None:
+        await self._engine.dispose()
+
+    async def add(self, row: Base) -> None:
+        async with self._session.begin() as session:
+            session.add(row)
+
+    async def mode(self) -> Mode:
+        async with self._session() as session:
+            row = await session.get(Setting, "mode")
+        return Mode(row.value) if row else Mode.DRAFTS
+
+    async def set_mode(self, mode: Mode) -> None:
+        async with self._session.begin() as session:
+            await session.merge(Setting("mode", mode))
+
+    async def facts(self) -> dict[str, str]:
+        async with self._session() as session:
+            return {f.topic: f.answer for f in await session.scalars(select(Fact))}
+
+    async def set_fact(self, topic: str, answer: str) -> None:
+        async with self._session.begin() as session:
+            await session.merge(Fact(topic, answer))
+
+    async def add_chat(self, person: Person) -> None:
+        async with self._session.begin() as session:
+            fields = {k: getattr(person, k) for k in ("id", "name", "age", "city", "job", "bio")}
+            await session.merge(ChatRow(**fields, interests="|".join(person.interests)))
+
+    async def chat(self, chat_id: str) -> ChatRow | None:
+        async with self._session() as session:
+            return await session.get(ChatRow, chat_id)
+
+    async def update_chat(self, chat_id: str, **values: Any) -> None:
+        async with self._session.begin() as session:
+            await session.execute(update(ChatRow).where(ChatRow.id == chat_id).values(**values))
+
+    async def handoffs(self) -> Sequence[ChatRow]:
+        return await self._chats(ChatRow.needs_human)
+
+    async def to_revisit(self) -> Sequence[ChatRow]:
+        return await self._chats(ChatRow.revisit)
+
+    async def _chats(self, flag: Any) -> Sequence[ChatRow]:
+        async with self._session() as session:
+            return (await session.scalars(select(ChatRow).where(flag))).all()
+
+    async def drafts(self, state: DraftState) -> Sequence[Draft]:
+        async with self._session() as session:
+            query = select(Draft).where(Draft.state == state).order_by(Draft.id)
+            return (await session.scalars(query)).all()
+
+    async def move_draft(
+        self, draft_id: int, old: DraftState, new: DraftState, **more: Any
+    ) -> bool:
+        """Change state only if nobody else has done so meanwhile."""
+        async with self._session.begin() as session:
+            query = update(Draft).where(Draft.id == draft_id, Draft.state == old)
+            result = await session.execute(query.values(state=new, **more).returning(Draft.id))
+            return result.first() is not None
+
+    async def drop_drafts(self, chat_id: str) -> None:
+        async with self._session.begin() as session:
+            open_states = (DraftState.WAITING, DraftState.APPROVED)
+            await session.execute(
+                update(Draft)
+                .where(Draft.chat_id == chat_id, Draft.state.in_(open_states))
+                .values(state=DraftState.DROPPED)
+            )
+
+    async def events(self, limit: int = 60) -> Sequence[Event]:
+        async with self._session() as session:
+            return (
+                await session.scalars(select(Event).order_by(Event.id.desc()).limit(limit))
+            ).all()
+
+    async def totals(self) -> dict[str, int]:
+        async with self._session() as session:
+            query = select(Event.kind, func.count()).group_by(Event.kind)
+            return {kind: total for kind, total in (await session.execute(query)).all()}
+
+
+__all__ = ["ChatRow", "Draft", "DraftState", "Event", "Store"]

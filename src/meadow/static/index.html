@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Meadow</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--leaf:#24523D;--moss:#5E8C6A;--paper:#F4F6EE;--card:#fff;--ink:#1D2A23;--soft:#66756B;--line:#DCE3D6;--poppy:#D9573B}
+*{box-sizing:border-box;margin:0}
+body{font:16px/1.45 ui-rounded,"Nunito","Segoe UI",system-ui,sans-serif;background:var(--paper);color:var(--ink);height:100vh;overflow:hidden}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none}
+:focus-visible{outline:3px solid var(--moss);outline-offset:2px}
+.app{max-width:640px;height:100%;margin:auto;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:20px;padding:16px 24px}
+.logo{font-weight:800;font-size:22px;color:var(--leaf);margin-right:auto}
+nav button{padding:8px 14px;border-radius:20px;font-weight:700;color:var(--soft)}
+nav button[aria-current=page]{background:var(--leaf);color:#fff}
+.badge{background:var(--poppy);color:#fff;border-radius:9px;padding:0 6px;margin-left:6px;font-size:12px}
+main{flex:1;min-height:0;padding:0 24px 24px;display:flex;flex-direction:column}
+.profile{flex:1;min-height:0;background:var(--card);border-radius:24px;overflow:hidden;display:flex;flex-direction:column;border:1px solid var(--line)}
+.profile svg{width:100%;flex:1;min-height:120px;display:block}
+.about{padding:18px 24px 20px}
+.about h1{font-size:27px;line-height:1.2}
+.about p{margin-top:8px}
+.meta{color:var(--soft)}
+.tags{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.tags span{background:var(--paper);padding:3px 11px;border-radius:12px;font-size:14px}
+.choice{display:flex;justify-content:center;gap:20px;padding-top:18px}
+.choice button{min-width:150px;padding:13px;border-radius:28px;font-weight:800}
+.no{background:var(--card);border:2px solid var(--line)!important}
+.yes{background:var(--poppy);color:#fff}
+.away{transition:transform .28s ease-in,opacity .28s;opacity:0}
+.empty{margin:auto;text-align:center;color:var(--soft)}
+.row{display:flex;width:100%;text-align:left;gap:14px;align-items:center;padding:12px;border-radius:18px}
+.row:hover{background:var(--card)}
+.row svg{width:54px;height:54px;border-radius:50%;flex:none}
+.row div{min-width:0;flex:1}
+.row p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--soft)}
+.unread p{color:var(--ink);font-weight:700}
+.dot{width:11px;height:11px;border-radius:50%;background:var(--poppy)}
+.top{display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.top svg{width:42px;height:42px;border-radius:50%}
+.back{padding:6px 10px;font-weight:800;color:var(--moss)}
+.log{flex:1;overflow:auto;padding:18px 0;display:flex;flex-direction:column;gap:10px}
+.msg{max-width:78%;padding:10px 15px;border-radius:18px;background:var(--card);align-self:flex-start;border:1px solid var(--line)}
+.msg.me{background:var(--leaf);border-color:var(--leaf);color:#fff;align-self:flex-end}
+.msg small{display:block;opacity:.75;font-size:12px}
+.typing{color:var(--soft);font-style:italic}
+form.send{display:flex;gap:10px;align-items:center}
+input[type=text],input[type=email],input[type=password]{width:100%;padding:13px 17px;border-radius:24px;border:2px solid var(--line);background:var(--card)}
+.primary{background:var(--leaf);color:#fff;font-weight:800;padding:13px 22px;border-radius:24px}
+.mark{display:flex;gap:7px;align-items:center;white-space:nowrap;color:var(--soft);font-size:14px}
+.veil{position:fixed;inset:0;background:#1d2a2399;display:grid;place-items:center;padding:24px}
+.box{background:var(--card);border-radius:24px;padding:28px;max-width:370px;width:100%;text-align:center}
+.box p{margin:10px 0 20px;color:var(--soft)}
+.box button{width:100%}
+.box .quiet{padding:12px;color:var(--soft);font-weight:700}
+.login{margin:auto;width:100%;max-width:340px;display:grid;gap:14px}
+.login h1{color:var(--leaf);font-size:32px}
+.error{color:var(--poppy)}
+@media (prefers-reduced-motion:reduce){.away{transition:none}}
+</style>
+</head>
+<body>
+<div class="app" id="app"></div>
+<script>
+const app = document.getElementById("app");
+const ui = {view: "loading", tab: "discover", chat: null, data: null, open: null, modal: null, busy: false};
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+async function api(path, body) {
+  const response = await fetch("/api/" + path, body && {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  if (response.status === 401) { Object.assign(ui, {view: "login", modal: null, chat: null, open: null}); draw(); throw Error("signed out"); }
+  if (!response.ok) throw Error(response.status);
+  return response.status === 204 ? null : response.json();
+}
+
+function portrait({look: l}) {
+  const hair = {
+    long: `<path d="M118 150c0-62 164-62 164 0v112c-22 16-142 16-164 0z"/>`,
+    bob: `<path d="M116 152c0-64 168-64 168 0 0 34 2 50-10 62H126c-12-12-10-28-10-62z"/>`,
+    bun: `<circle cx="200" cy="72" r="30"/><path d="M122 154c0-64 156-64 156 0l-6 26H128z"/>`}[l.style];
+  const fringe = l.style === "bun" ? "M136 140c14-42 114-42 128 0-34-20-94-20-128 0z"
+                                   : "M134 156c4-50 128-58 132 0-22-10-40-22-54-34-18 18-46 30-78 34z";
+  return `<svg viewBox="0 0 400 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <rect width="400" height="300" fill="${l.sky}"/><circle cx="318" cy="66" r="34" fill="#fff" opacity=".6"/>
+    <path d="M0 236q90-70 190-22t210-34v120H0z" fill="${l.top}" opacity=".22"/>
+    <g fill="${l.hair}">${hair}</g><path d="M178 196h44v50h-44z" fill="${l.skin}" style="filter:brightness(.92)"/>
+    <path d="M84 300c4-52 52-66 116-66s112 14 116 66z" fill="${l.top}"/>
+    <ellipse cx="200" cy="160" rx="56" ry="64" fill="${l.skin}"/><path d="M141 154c-4-88 122-88 118 0-16-42-102-42-118 0z" fill="${l.hair}"/><path d="${fringe}" fill="${l.hair}"/>
+    <g stroke="#3b2a22" stroke-width="4" stroke-linecap="round" fill="none"><path d="M172 166q8-7 16 0M212 166q8-7 16 0"/><path d="M186 192q14 12 28 0"/></g></svg>`;
+}
+
+const views = {
+  loading: () => "",
+  login: () => `<form class="login" data-testid="login"><h1>Meadow</h1>
+    <input type="email" name="email" placeholder="Email" aria-label="Email" data-testid="email" required>
+    <input type="password" name="password" placeholder="Password" aria-label="Password" data-testid="password" required>
+    <button class="primary" data-testid="log-in">Log in</button><p class="error" role="alert"></p></form>`,
+  home: () => {
+    const unread = ui.data.chats.filter(c => c.unread).length;
+    const tab = (id, label, extra = "") => `<button data-tab="${id}" data-testid="tab-${id}" ${ui.tab === id ? 'aria-current="page"' : ""}>${label}${extra}</button>`;
+    return `<header><div class="logo">Meadow</div><nav>${tab("discover", "Discover")}
+      ${tab("chats", "Chats", unread ? `<span class="badge">${unread}</span>` : "")}</nav></header>
+      <main>${ui.tab === "discover" ? discover() : ui.chat ? chat() : chats()}</main>`;
+  }
+};
+
+function discover() {
+  const p = ui.data.card;
+  if (!p) return `<p class="empty" data-testid="deck-empty">That is everyone for today.<br>Come back tomorrow.</p>`;
+  return `<article class="profile" data-testid="card" data-id="${p.id}">${portrait(p)}<div class="about">
+    <h1><span data-testid="name">${esc(p.name)}</span>, <span data-testid="age">${p.age}</span></h1>
+    <p class="meta"><span data-testid="job">${esc(p.job)}</span> in <span data-testid="city">${esc(p.city)}</span></p>
+    <p data-testid="bio">${esc(p.bio)}</p>
+    <div class="tags">${p.interests.map(i => `<span data-testid="interest">${esc(i)}</span>`).join("")}</div></div></article>
+    <div class="choice"><button class="no" data-swipe="0" data-testid="pass">Pass</button>
+    <button class="yes" data-swipe="1" data-testid="like">Like</button></div>`;
+}
+
+const chats = () => ui.data.chats.length ? ui.data.chats.map(c => `<button class="row ${c.unread ? "unread" : ""}"
+    data-chat="${c.person.id}" data-testid="chat-row" data-unread="${c.unread}" data-empty="${c.last === null}">${portrait(c.person)}
+    <div><strong>${esc(c.person.name)}</strong><p>${esc(c.last ?? "You matched. Say hello!")}</p></div>${c.unread ? '<span class="dot"></span>' : ""}</button>`).join("")
+  : `<p class="empty">No matches yet.</p>`;
+
+function chat() {
+  if (!ui.open) return "";
+  const {person, messages, typing} = ui.open;
+  return `<div class="top"><button class="back" data-back data-testid="back">Back</button>${portrait(person)}<strong data-testid="chat-name">${esc(person.name)}</strong></div>
+    <div class="log" data-testid="log" data-chat-id="${person.id}">${messages.map(m => `<div class="msg ${m.author}" data-testid="message" data-id="${m.id}" data-author="${m.author}"><span data-testid="text">${esc(m.text)}</span>${m.ai ? "<small>Written by AI</small>" : ""}</div>`).join("")}
+    ${typing ? `<div class="typing">${esc(person.name)} is typing…</div>` : ""}</div>
+    <form class="send" data-testid="composer"><input type="text" name="text" maxlength="500" placeholder="Message" aria-label="Message" autocomplete="off" data-testid="message-box">
+    <label class="mark"><input type="checkbox" name="ai" data-testid="mark-ai"> Written by AI</label><button class="primary" data-testid="send">Send</button></form>`;
+}
+
+const modals = {
+  offer: () => `<h2>Meadow Premium</h2><p>See who likes you before they do.</p><button class="primary">Try it free</button><button class="quiet" data-close data-testid="dismiss">Not now</button>`,
+  match: () => `<h2>It is a match!</h2><p>You and ${esc(ui.modal.name)} like each other.</p><button class="primary" data-close data-testid="dismiss">Keep looking</button>`};
+
+let shown = "";
+function draw() {
+  const html = views[ui.view]() + (ui.modal ? `<div class="veil"><div class="box" role="dialog" aria-modal="true" data-testid="modal">${modals[ui.modal.kind]()}</div></div>` : "");
+  if (html === shown) return;
+  shown = html;
+  const typed = app.querySelector("[name=text]"), kept = typed && {text: typed.value, ai: app.querySelector("[name=ai]").checked, focus: typed === document.activeElement, id: app.querySelector("[data-chat-id]")?.dataset.chatId};
+  app.innerHTML = html;
+  const field = app.querySelector("[name=text]");
+  if (field && kept?.id === ui.chat) { field.value = kept.text; app.querySelector("[name=ai]").checked = kept.ai; if (kept.focus) field.focus(); }
+  const log = app.querySelector(".log"); if (log) log.scrollTop = log.scrollHeight;
+}
+
+async function refresh() {
+  try {
+    const [data, open] = await Promise.all([api("overview"), ui.chat ? api("chats/" + ui.chat) : null]);
+    if (ui.busy) return;
+    ui.data = data; if (open?.person.id === ui.chat) ui.open = open;
+    if (ui.view !== "home") ui.view = "home";
+    draw();
+  } catch {}
+}
+
+app.addEventListener("click", async event => {
+  const at = name => event.target.closest(`[data-${name}]`);
+  if (at("close")) { ui.modal = ui.modal.next ?? null; draw(); }
+  else if (at("tab")) { ui.tab = at("tab").dataset.tab; ui.chat = ui.open = null; draw(); refresh(); }
+  else if (at("back")) { ui.chat = ui.open = null; draw(); refresh(); }
+  else if (at("chat") && !ui.chat) { ui.chat = at("chat").dataset.chat; draw(); refresh(); }
+  else if (at("swipe") && !ui.busy) {
+    ui.busy = true;
+    const like = at("swipe").dataset.swipe === "1", card = app.querySelector(".profile"), {id, name} = ui.data.card;
+    card.classList.add("away"); card.style.transform = `translateX(${like ? 60 : -60}%) rotate(${like ? 9 : -9}deg)`;
+    try {
+      const result = await api("swipe", {id, like});
+      const offer = result.offer ? {kind: "offer"} : null;
+      ui.modal = result.match ? {kind: "match", name, next: offer} : offer;
+      ui.data = await api("overview");
+    } catch {} finally { ui.busy = false; shown = ""; draw(); }
+  }
+});
+
+app.addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.target, fields = form.elements;
+  if (form.matches(".login")) {
+    try { await api("login", {email: fields.email.value, password: fields.password.value}); refresh(); }
+    catch { form.querySelector(".error").textContent = "Wrong email or password"; }
+  } else if (fields.text.value.trim()) {
+    const body = {text: fields.text.value.trim(), ai: fields.ai.checked};
+    try { await api("chats/" + ui.chat, body); fields.text.value = ""; fields.ai.checked = false; refresh(); } catch {}
+  }
+});
+
+refresh();
+setInterval(() => ui.view === "home" && !ui.busy && refresh(), 900);
+</script>
+</body>
+</html>
