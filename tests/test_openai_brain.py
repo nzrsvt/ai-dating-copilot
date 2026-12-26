@@ -13,8 +13,8 @@ from .test_engine import person, settle, start, store  # noqa: F401
 def model(**answer):
     """A model that always gives this answer. Remembers what it was asked."""
     asked = []
-    nothing = dict.fromkeys(("handoff", "asked_about_me", "topic", "answered_by"))
-    full = nothing | {"text": "", "statements": []} | answer
+    nothing = dict.fromkeys(("handoff", "asked_about_me", "answered_by"))
+    full = nothing | {"topic": "", "text": "", "statements": []} | answer
 
     def respond(request):
         asked.append(json.loads(request.content))
@@ -50,7 +50,7 @@ async def test_question_without_a_fact_goes_to_the_human_whatever_the_model_wrot
 
 async def test_statement_without_a_fact_is_not_sent():
     brain, _ = model(text="I sail a lot!", statements=[{"statement": "sails", "fact": None}])
-    assert (await brain.reply(DEMO_ME, person(), HERS)).missing == "sails"
+    assert (await brain.reply(DEMO_ME, person(), HERS)).missing == HERS[0].text.lower()
     assert (await brain.reply(DEMO_ME, person(), [])).text == ""
 
 
