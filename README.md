@@ -42,17 +42,17 @@ Every step is in the log, labelled **You** or **Copilot**.
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
     You[Your browser] <-->|dashboard| API
+    Stripe -->|webhooks| API
     subgraph Server
         API <--> DB[(SQLite per user)]
-        Engine <--> DB
+        DB <--> Engine
+        Engine --> Browser[Playwright]
         Engine --> Safety[Safety rules]
         Engine --> Brain[OpenAI or built-in rules]
-        Engine --> Browser[Playwright]
     end
     Browser <--> Site[Dating site]
-    Stripe -->|webhooks| API
 ```
 
 ### Problems worth solving
