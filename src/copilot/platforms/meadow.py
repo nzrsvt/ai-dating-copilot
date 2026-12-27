@@ -84,9 +84,9 @@ class MeadowPlatform:
 
     async def _missed(self, chat_id: str, row: Locator) -> bool:
         last = row.get_by_test_id("last")
-        if chat_id not in self._last_read or await last.get_attribute("data-author") == "me":
+        if await last.get_attribute("data-author") == "me":
             return False
-        return await last.inner_text() != self._last_read[chat_id]
+        return await last.inner_text() != self._last_read.get(chat_id)
 
     async def read_chat(self, chat_id: str) -> Sequence[Message]:
         await self._open_chat(chat_id)

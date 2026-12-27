@@ -2,16 +2,17 @@
 
 import asyncio
 import socket
+from dataclasses import asdict
 
 import httpx
 import pytest
 
 from copilot.app import running_copilot, serving
 from copilot.config import Settings
-from copilot.domain import Mode
+from copilot.domain import DEMO_ME, Mode
 from copilot.platforms import Overtaken
 from meadow.app import create_site
-from meadow.world import Quirks, World
+from meadow.world import PERSONAS, Quirks, World
 
 
 def free_port():
@@ -20,24 +21,33 @@ def free_port():
         return probe.getsockname()[1]
 
 
+def settings_for(tmp_path, site_port, **more):
+    return Settings(
+        _env_file=None,
+        speed=0,
+        port=free_port(),
+        site_url=f"http://127.0.0.1:{site_port}",
+        data_dir=tmp_path,
+        **more,
+    )
+
+
 @pytest.fixture
 async def stage(tmp_path):
     world = World(Quirks(latency=0), reply_delay=0.1)
-    site_port, port = free_port(), free_port()
-    settings = Settings(
-        _env_file=None,
-        headless=True,
-        speed=0,
-        port=port,
-        site_url=f"http://127.0.0.1:{site_port}",
-        database=f"sqlite+aiosqlite:///{tmp_path / 'test.db'}",
-    )
+    site_port = free_port()
+    settings = settings_for(tmp_path, site_port)
     async with (
-        serving(create_site(world), "127.0.0.1", site_port),
+        serving(create_site(lambda: world), "127.0.0.1", site_port),
         running_copilot(settings) as copilot,
-        httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as api,
+        httpx.AsyncClient(base_url=f"http://127.0.0.1:{settings.port}") as api,
     ):
-        yield world, copilot, api
+        user = await copilot.accounts.register("me@example.com", "long enough")
+        mine = await copilot.workspaces.of(user.id)
+        await mine.store.set_me(DEMO_ME)
+        form = {"email": "me@example.com", "password": "long enough"}
+        assert (await api.post("/api/login", json=form)).status_code == 204
+        yield world, mine, api
 
 
 async def until(condition, timeout=30):
@@ -48,8 +58,8 @@ async def until(condition, timeout=30):
 
 
 async def test_autopilot_run_from_first_swipe_to_handoffs(stage):
-    world, copilot, api = stage
-    await copilot.store.set_mode(Mode.AUTOPILOT)
+    world, mine, api = stage
+    await mine.store.set_mode(Mode.AUTOPILOT)
     await api.post("/api/start")
 
     async def four_handoffs():
@@ -67,7 +77,7 @@ async def test_autopilot_run_from_first_swipe_to_handoffs(stage):
     assert world.deck == []
     assert "vera" in world.chats and not any(m.author == "me" for m in world.chats["vera"].messages)
     assert "dana" not in world.chats  # nothing in common, so never liked
-    assert state["totals"]["session"] == 1  # the site logged us out once
+    assert state["totals"]["session"] == 2  # at the start, and when the site logged us out
     assert "error" not in state["totals"]
     mine = [m for chat in world.chats.values() for m in chat.messages if m.author == "me"]
     assert mine and all(m.ai for m in mine)
@@ -84,16 +94,17 @@ async def test_autopilot_run_from_first_swipe_to_handoffs(stage):
     assert world.chats["tetiana"].messages[-1].ai is False
 
 
-async def like_emma(copilot):
-    await copilot.page.get_by_test_id("like").click()
-    await copilot.page.get_by_test_id("modal").wait_for()
+async def like_emma(site):
+    await site.sign_in()
+    await site.page.get_by_test_id("like").click()
+    await site.page.get_by_test_id("modal").wait_for()
 
 
 async def test_message_read_by_the_open_page_is_still_found(stage):
     """If a chat is open, the site marks a new message as read at once: no badge, no dot."""
-    world, copilot, _ = stage
-    site = copilot.platform
-    await like_emma(copilot)
+    world, mine, _ = stage
+    site = mine.site
+    await like_emma(site)
     assert await site.waiting_chats() == ["emma"]
     await site.read_chat("emma")
     await site.send("emma", "Hi!", True, None)
@@ -104,16 +115,16 @@ async def test_message_read_by_the_open_page_is_still_found(stage):
 
     await until(read_by_page)
     await asyncio.sleep(1.2)  # let the page refresh, so that the badge is gone for sure
-    assert await copilot.page.locator(".badge").count() == 0
+    assert await site.page.locator(".badge").count() == 0
     assert await site.waiting_chats() == ["emma"]
     await site.read_chat("emma")
     assert await site.waiting_chats() == []
 
 
 async def test_nothing_is_sent_if_they_write_while_we_type(stage):
-    world, copilot, _ = stage
-    site = copilot.platform
-    await like_emma(copilot)
+    world, mine, _ = stage
+    site = mine.site
+    await like_emma(site)
     await site.waiting_chats()
     await site.send("emma", "Hi!", True, None)
 
@@ -146,26 +157,56 @@ async def test_drafts_wait_for_a_decision(stage):
 
 
 async def test_an_open_dashboard_does_not_block_shutdown(tmp_path):
-    site_port, port = free_port(), free_port()
-    settings = Settings(
-        _env_file=None,
-        headless=True,
-        speed=0,
-        port=port,
-        site_url=f"http://127.0.0.1:{site_port}",
-        database=f"sqlite+aiosqlite:///{tmp_path / 'test.db'}",
-    )
-    async with (
-        serving(create_site(World()), "127.0.0.1", site_port),
-        httpx.AsyncClient(timeout=None) as client,
-        asyncio.timeout(20),
-    ):
+    settings = settings_for(tmp_path, free_port(), signup=True)
+    base = f"http://127.0.0.1:{settings.port}"
+    async with httpx.AsyncClient(base_url=base, timeout=None) as client, asyncio.timeout(20):
         async with running_copilot(settings):
-            request = client.build_request("GET", f"http://127.0.0.1:{port}/api/changes")
-            stream = await client.send(request, stream=True)
+            form = {"email": "me@example.com", "password": "long enough"}
+            await client.post("/api/signup", json=form)
+            stream = await client.send(client.build_request("GET", "/api/changes"), stream=True)
+            assert stream.status_code == 200
             closing = asyncio.get_running_loop().time()
         assert asyncio.get_running_loop().time() - closing < 5
         await stream.aclose()
+
+
+async def test_two_people_and_a_restart(tmp_path):
+    """Everybody has their own chats, and work goes on by itself after a restart."""
+    worlds = []
+
+    def new_world():
+        worlds.append(World(Quirks(latency=0), reply_delay=0.1))
+        return worlds[-1]
+
+    site_port = free_port()
+    settings = settings_for(tmp_path, site_port, signup=True)
+    base = f"http://127.0.0.1:{settings.port}"
+    me = asdict(DEMO_ME)
+    async with (
+        serving(create_site(new_world), "127.0.0.1", site_port),
+        httpx.AsyncClient(base_url=base) as ann,
+        httpx.AsyncClient(base_url=base) as bob,
+    ):
+
+        async def swiped(api, least):
+            totals = (await api.get("/api/state")).json()["totals"]
+            return totals.get("like", 0) + totals.get("pass", 0) >= least
+
+        async with running_copilot(settings):
+            for api, email in ((ann, "ann@example.com"), (bob, "bob@example.com")):
+                form = {"email": email, "password": "long enough"}
+                assert (await api.post("/api/signup", json=form)).status_code == 204
+                assert (await api.post("/api/start")).status_code == 422  # no profile yet
+                assert (await api.put("/api/me", json=me)).status_code == 204
+            await ann.post("/api/start")
+            await until(lambda: swiped(ann, 1))
+            assert (await bob.get("/api/state")).json()["chats"] == []
+        async with running_copilot(settings):
+            state = (await ann.get("/api/state")).json()  # still logged in, still working
+            assert state["running"] and state["me"]["name"] == DEMO_ME.name
+            await until(lambda: swiped(ann, len(PERSONAS)))
+            state = (await bob.get("/api/state")).json()
+            assert not state["running"] and state["chats"] == []
 
 
 async def test_handoff_actions_are_checked(stage):

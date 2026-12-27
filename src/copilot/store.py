@@ -1,13 +1,15 @@
+import json
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import ForeignKey, func, select, update
+from sqlalchemy import ForeignKey, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, mapped_column
 
-from .domain import Actor, Mode, Person
+from .domain import Actor, Me, Mode, Person
 
 
 def now() -> str:
@@ -115,6 +117,37 @@ class Store:
             if not autopilot:  # what a person has approved stays approved
                 query = query.where(Draft.marked)
             await session.execute(query.values(state=new, marked=autopilot))
+
+    async def me(self) -> Me | None:
+        """The person this copilot works for, or None until they have introduced themselves."""
+        async with self._session() as session:
+            row = await session.get(Setting, "me")
+        if row is None:
+            return None
+        saved = json.loads(row.value)
+        saved["interests"] = tuple(saved["interests"])
+        return replace(Me(**saved), facts=await self.facts())
+
+    async def set_me(self, me: Me) -> None:
+        basics = {k: getattr(me, k) for k in ("name", "age", "city", "job", "interests")}
+        async with self._session.begin() as session:
+            await session.merge(Setting("me", json.dumps(basics, ensure_ascii=False)))
+            await session.execute(delete(Fact))
+            session.add_all(Fact(topic, answer) for topic, answer in me.facts.items())
+
+    async def running(self) -> bool:
+        async with self._session() as session:
+            row = await session.get(Setting, "running")
+        return row is not None and row.value == "yes"
+
+    async def set_running(self, running: bool) -> None:
+        async with self._session.begin() as session:
+            await session.merge(Setting("running", "yes" if running else "no"))
+
+    async def swipes_today(self) -> int:
+        query = select(func.count()).where(Event.kind.in_(("like", "pass")), Event.at >= now()[:10])
+        async with self._session() as session:
+            return await session.scalar(query) or 0
 
     async def facts(self) -> dict[str, str]:
         async with self._session() as session:

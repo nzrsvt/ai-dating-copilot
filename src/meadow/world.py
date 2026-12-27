@@ -13,7 +13,7 @@ PERSONAS: list[dict[str, Any]] = json.loads(
     Path(__file__).with_name("personas.json").read_text(encoding="utf-8")
 )
 PUBLIC = ("id", "name", "age", "city", "job", "bio", "interests", "look")
-EMAIL, PASSWORD = "demo@meadow.test", "meadow-demo"
+PASSWORD = "meadow-demo"  # any address at meadow.test can log in and gets a world of its own
 
 
 @dataclass
@@ -56,9 +56,7 @@ class World:
         self._ids = count(1)
         self._tasks: set[asyncio.Task[None]] = set()
 
-    def log_in(self, email: str, password: str) -> str | None:
-        if (email, password) != (EMAIL, PASSWORD):
-            return None
+    def log_in(self) -> str:
         token = secrets.token_urlsafe(16)
         self.sessions.add(token)
         return token

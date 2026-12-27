@@ -17,6 +17,9 @@ class Overtaken(Exception):
 class DatingPlatform(Protocol):
     async def sign_in(self) -> None: ...
 
+    async def rest(self) -> None:
+        """Paused. Let go of the browser, `sign_in` comes before anything else."""
+
     async def next_person(self) -> Person | None:
         """The profile on screen, or None when there is nobody left today."""
 

@@ -7,8 +7,8 @@ import asyncio
 import json
 from pathlib import Path
 
-from copilot.config import DEMO_ME, Settings
-from copilot.domain import Message, Person
+from copilot.config import Settings
+from copilot.domain import DEMO_ME, Message, Person
 from copilot.openai_brain import OpenAIBrain
 
 ANN = Person("ann", "Ann", 28, "Lviv", "Gardener", "Tomatoes and trails.", ("hiking", "gardening"))

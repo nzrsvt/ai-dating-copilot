@@ -5,8 +5,7 @@ import random
 import pytest
 
 from copilot.brain import OfflineBrain
-from copilot.config import DEMO_ME
-from copilot.domain import Mode
+from copilot.domain import DEMO_ME, Mode
 from copilot.engine import Engine
 from copilot.platforms import SignedOut
 from copilot.store import DraftState, Store
@@ -60,7 +59,12 @@ async def test_nothing_is_lost_repeated_or_answered_that_should_not_be(tmp_path,
     await store.set_mode(Mode.AUTOPILOT)
     names = ("Ann", "Bea", "Cat", "Dee")
     site = ChaoticSite(dice, *(person(n, ("hiking", "coffee")) for n in names))
-    engine = Engine(site, OfflineBrain(), store, DEMO_ME)
+    await store.set_me(DEMO_ME)
+
+    async def plenty():
+        return 100
+
+    engine = Engine(site, OfflineBrain(), store, plenty)
 
     async def go(steps):
         for _ in range(steps):

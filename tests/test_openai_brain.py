@@ -3,8 +3,7 @@ import json
 import httpx
 import pytest
 
-from copilot.config import DEMO_ME
-from copilot.domain import Handoff, Message, Mode
+from copilot.domain import DEMO_ME, Handoff, Message, Mode
 from copilot.openai_brain import OpenAIBrain
 
 from .test_engine import person, settle, start, store  # noqa: F401

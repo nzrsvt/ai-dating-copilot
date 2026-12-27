@@ -1,52 +1,45 @@
-import asyncio
-from collections.abc import AsyncIterator
+"""The HTTP side: accounts, the dashboard and the Stripe webhook."""
+
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 
+from .accounts import SESSION_DAYS, Accounts, EmailTaken, TooManyAttempts, User
+from .billing import BadWebhook, Billing
+from .billing_plans import SWIPES_PER_DAY, Plan
+from .config import Settings
 from .domain import Actor, Handoff, Me, Mode
-from .engine import Engine
-from .store import ChatRow, Draft, DraftState, Event, Store
+from .store import ChatRow, Draft, DraftState, Event
+from .workspaces import TooBusy, Workspace, Workspaces
 
 STATIC = Path(__file__).with_name("static")
+COOKIE = "copilot_session"
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Email = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, to_lower=True, max_length=200, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+    ),
+]
 
 
-class Changes:
-    """Tells every open dashboard that there is something new to fetch."""
+class Credentials(BaseModel):
+    email: Email
+    password: str = Field(min_length=8, max_length=200)
 
-    def __init__(self) -> None:
-        self._listeners: set[asyncio.Queue[bool]] = set()
 
-    def announce(self) -> None:
-        for queue in self._listeners:
-            if queue.empty():  # one pending nudge is enough
-                queue.put_nowait(True)
-
-    def close(self) -> None:
-        """End all streams. An open one would keep the server from shutting down."""
-        for queue in self._listeners:
-            queue.put_nowait(False)
-
-    async def stream(self) -> AsyncIterator[str]:
-        queue: asyncio.Queue[bool] = asyncio.Queue()
-        self._listeners.add(queue)
-        try:
-            yield "data: change\n\n"
-            while True:
-                try:
-                    async with asyncio.timeout(15):
-                        if not await queue.get():
-                            return
-                    yield "data: change\n\n"
-                except TimeoutError:
-                    yield ": still here\n\n"
-        finally:
-            self._listeners.discard(queue)
+class Profile(BaseModel):
+    name: Short
+    age: int = Field(ge=18, le=120)
+    city: Short
+    job: Short
+    interests: list[Short] = Field(min_length=1, max_length=20)
+    facts: dict[Text, Text] = Field(default_factory=dict, max_length=100)
 
 
 class ModeChange(BaseModel):
@@ -64,41 +57,152 @@ class HandoffDecision(BaseModel):
     give_back: bool = Field(default=False, description="Let the copilot carry on after a reply")
 
 
-def create_dashboard(engine: Engine, store: Store, me: Me, changes: Changes) -> FastAPI:
-    app = FastAPI(title="AI dating copilot")
+def same_site(sec_fetch_site: Annotated[str, Header()] = "same-origin") -> None:
+    """Browsers say where a request comes from. Other sites may not press buttons here."""
+    if sec_fetch_site not in ("same-origin", "none"):
+        raise HTTPException(403, "Requests from other sites are not accepted")
 
-    async def changed(title: str, detail: str = "", kind: str = "decision") -> None:
-        await store.add(Event(kind, title, detail, actor=Actor.PERSON))
-        engine.wake()
-        changes.announce()
 
-    @app.get("/", include_in_schema=False)
+def create_dashboard(
+    settings: Settings, accounts: Accounts, workspaces: Workspaces, billing: Billing | None
+) -> FastAPI:
+    app = FastAPI(title="AI dating copilot", docs_url=None, redoc_url=None, openapi_url=None)
+    guard = [Depends(same_site)]
+
+    async def signed_in(copilot_session: Annotated[str, Cookie()] = "") -> User:
+        user = await accounts.by_token(copilot_session)
+        if user is None:
+            raise HTTPException(401, "Please log in")
+        return user
+
+    Signed = Annotated[User, Depends(signed_in)]
+
+    async def workspace(user: Signed) -> Workspace:
+        return await workspaces.of(user.id)
+
+    Mine = Annotated[Workspace, Depends(workspace)]
+
+    async def changed(
+        mine: Workspace, title: str, detail: str = "", kind: str = "decision"
+    ) -> None:
+        await mine.store.add(Event(kind, title, detail, actor=Actor.PERSON))
+        mine.engine.wake()
+        mine.changes.announce()
+
+    async def welcome(user: User, response: Response) -> None:
+        response.set_cookie(
+            COOKIE,
+            await accounts.start_session(user),
+            max_age=SESSION_DAYS * 86400,
+            httponly=True,
+            samesite="lax",
+            secure=settings.public_url.startswith("https://"),
+        )
+
+    @app.get("/")
     async def page() -> FileResponse:
-        return FileResponse(STATIC / "index.html")
+        headers = {"X-Frame-Options": "DENY", "Cache-Control": "no-cache"}
+        return FileResponse(STATIC / "index.html", headers=headers)
+
+    @app.get("/health")
+    async def health() -> dict[str, bool]:
+        return {"ok": True}
+
+    # Accounts
+
+    @app.get("/api/signup")
+    async def signup_open() -> bool:
+        return settings.signup
+
+    @app.post("/api/signup", status_code=204, dependencies=guard)
+    async def sign_up(form: Credentials, response: Response) -> None:
+        if not settings.signup:
+            raise HTTPException(403, "New accounts are created by the owner of this server")
+        try:
+            user = await accounts.register(form.email, form.password)
+        except EmailTaken as error:
+            raise HTTPException(409, "There is already an account with this email") from error
+        await welcome(user, response)
+
+    @app.post("/api/login", status_code=204, dependencies=guard)
+    async def log_in(form: Credentials, request: Request, response: Response) -> None:
+        address = request.client.host if request.client else ""
+        try:
+            user = await accounts.log_in(form.email, form.password, address)
+        except TooManyAttempts as error:
+            raise HTTPException(429, "Too many attempts. Try again in five minutes.") from error
+        if user is None:
+            raise HTTPException(403, "Wrong email or password")
+        await welcome(user, response)
+
+    @app.post("/api/logout", status_code=204, dependencies=guard)
+    async def log_out(response: Response, copilot_session: Annotated[str, Cookie()] = "") -> None:
+        await accounts.end_session(copilot_session)
+        response.delete_cookie(COOKIE)
+
+    @app.put("/api/me", status_code=204, dependencies=guard)
+    async def introduce(mine: Mine, form: Profile) -> None:
+        await mine.store.set_me(Me(**{**form.model_dump(), "interests": tuple(form.interests)}))
+        await changed(mine, "Updated the profile")
+
+    # Billing
+
+    @app.post("/api/billing", dependencies=guard)
+    async def billing_page(user: Signed) -> dict[str, str]:
+        """Where to go: to pay, or to manage what is already paid for."""
+        if billing is None:
+            raise HTTPException(404, "Billing is not set up on this server")
+        if user.plan == Plan.PRO and user.customer:
+            return {"url": await billing.portal(user.customer)}
+        return {"url": await billing.checkout(user)}
+
+    @app.post("/webhooks/stripe", status_code=204)
+    async def stripe_webhook(
+        request: Request, stripe_signature: Annotated[str, Header()] = ""
+    ) -> None:
+        if billing is None:
+            raise HTTPException(404, "Billing is not set up on this server")
+        try:
+            user_id = await billing.handle_webhook(await request.body(), stripe_signature)
+        except BadWebhook as error:
+            raise HTTPException(400, "Bad signature") from error
+        if user_id is not None:
+            mine = await workspaces.of(user_id)
+            mine.engine.wake()
+            mine.changes.announce()
+
+    # Dashboard
 
     @app.get("/api/state")
-    async def state() -> dict[str, Any]:
+    async def state(user: Signed, mine: Mine) -> dict[str, Any]:
         drafts = []
-        for draft in await store.drafts(DraftState.WAITING):
-            chat = await store.chat(draft.chat_id)
+        for draft in await mine.store.drafts(DraftState.WAITING):
+            chat = await mine.store.chat(draft.chat_id)
             assert chat is not None
             drafts.append(
                 {"id": draft.id, "name": chat.name, "text": draft.text, "reason": draft.reason}
             )
         busy = {str(d["name"]) for d in drafts}
         return {
-            "running": engine.running,
-            "activity": engine.activity if engine.running else "Paused",
-            "mode": await store.mode(),
+            "running": mine.engine.running,
+            "activity": mine.engine.activity if mine.engine.running else "Paused",
+            "mode": await mine.store.mode(),
             "chats": [
                 {"name": c.name, "last": c.last, "status": _status(c, busy)}
-                for c in await store.talks()
+                for c in await mine.store.talks()
             ],
-            "me": {**asdict(me), "facts": {**me.facts, **await store.facts()}},
+            "me": asdict(me) if (me := await mine.store.me()) else None,
+            "account": {
+                "email": user.email,
+                "plan": user.plan,
+                "billing": billing is not None,
+                "swipes": await mine.store.swipes_today(),
+                "limit": SWIPES_PER_DAY[Plan(user.plan)],
+            },
             "drafts": drafts,
             "handoffs": [
                 {"chat_id": c.id, "name": c.name, "kind": c.handoff, "quote": c.quote}
-                for c in await store.handoffs()
+                for c in await mine.store.handoffs()
             ],
             "events": [
                 {
@@ -109,37 +213,44 @@ def create_dashboard(engine: Engine, store: Store, me: Me, changes: Changes) -> 
                     "title": e.title,
                     "detail": e.detail,
                 }
-                for e in await store.events()
+                for e in await mine.store.events()
             ],
-            "totals": await store.totals(),
+            "totals": await mine.store.totals(),
         }
 
     @app.get("/api/changes")
-    async def stream() -> StreamingResponse:
-        return StreamingResponse(changes.stream(), media_type="text/event-stream")
+    async def stream(mine: Mine) -> StreamingResponse:
+        return StreamingResponse(mine.changes.stream(), media_type="text/event-stream")
 
-    @app.post("/api/start", status_code=204)
-    async def start() -> None:
-        engine.start()
-        await changed("Started the copilot")
+    @app.post("/api/start", status_code=204, dependencies=guard)
+    async def start(mine: Mine) -> None:
+        if await mine.store.me() is None:
+            raise HTTPException(422, "Introduce yourself first")
+        try:
+            await workspaces.start(mine)
+        except TooBusy as error:
+            raise HTTPException(503, "The server is full, please try later") from error
+        await changed(mine, "Started the copilot")
 
-    @app.post("/api/pause", status_code=204)
-    async def pause() -> None:
-        engine.pause()
-        await changed("Paused the copilot")
+    @app.post("/api/pause", status_code=204, dependencies=guard)
+    async def pause(mine: Mine) -> None:
+        await mine.pause()
+        await changed(mine, "Paused the copilot")
 
-    @app.put("/api/mode", status_code=204)
-    async def set_mode(change: ModeChange) -> None:
-        if change.mode is await store.mode():
+    @app.put("/api/mode", status_code=204, dependencies=guard)
+    async def set_mode(mine: Mine, change: ModeChange) -> None:
+        if change.mode is await mine.store.mode():
             return
-        await store.set_mode(change.mode)
+        await mine.store.set_mode(change.mode)
         autopilot = change.mode is Mode.AUTOPILOT
-        await changed("Switched to autopilot" if autopilot else "Switched to approving messages")
+        await changed(
+            mine, "Switched to autopilot" if autopilot else "Switched to approving messages"
+        )
 
-    @app.post("/api/drafts/{draft_id}", status_code=204)
-    async def decide(draft_id: int, decision: DraftDecision) -> None:
-        draft = await store.draft(draft_id)
-        chat = await store.chat(draft.chat_id) if draft else None
+    @app.post("/api/drafts/{draft_id}", status_code=204, dependencies=guard)
+    async def decide(mine: Mine, draft_id: int, decision: DraftDecision) -> None:
+        draft = await mine.store.draft(draft_id)
+        chat = await mine.store.chat(draft.chat_id) if draft else None
         if draft is None or chat is None:
             raise HTTPException(404, "No such draft")
         edited = decision.text is not None and decision.text != draft.text
@@ -150,13 +261,13 @@ def create_dashboard(engine: Engine, store: Store, me: Me, changes: Changes) -> 
             state, title = DraftState.APPROVED, f"Rewrote and approved the reply to {chat.name}"
         else:
             state, more, title = DraftState.APPROVED, {}, f"Approved the reply to {chat.name}"
-        if not await store.move_draft(draft_id, DraftState.WAITING, state, **more):
+        if not await mine.store.move_draft(draft_id, DraftState.WAITING, state, **more):
             raise HTTPException(409, "This draft is no longer waiting")
-        await changed(title)
+        await changed(mine, title)
 
-    @app.post("/api/handoffs/{chat_id}", status_code=204)
-    async def resolve(chat_id: str, decision: HandoffDecision) -> None:
-        chat = await store.chat(chat_id)
+    @app.post("/api/handoffs/{chat_id}", status_code=204, dependencies=guard)
+    async def resolve(mine: Mine, chat_id: str, decision: HandoffDecision) -> None:
+        chat = await mine.store.chat(chat_id)
         if chat is None or not chat.needs_human:
             raise HTTPException(409, "Nothing is waiting in this chat")
         text = decision.text or ""
@@ -170,25 +281,27 @@ def create_dashboard(engine: Engine, store: Store, me: Me, changes: Changes) -> 
         match decision.action:
             case "answer":
                 # Remembered for good, so nobody has to answer the same question twice.
-                await store.set_fact(chat.topic, text)
-                await store.update_chat(chat_id, revisit=True, **back_to_copilot)
-                await changed(f"Told the copilot what to answer {chat.name}", text)
+                await mine.store.set_fact(chat.topic, text)
+                await mine.store.update_chat(chat_id, revisit=True, **back_to_copilot)
+                await changed(mine, f"Told the copilot what to answer {chat.name}", text)
             case "not_scam":
-                await store.update_chat(chat_id, revisit=True, trusted=True, **back_to_copilot)
-                await changed(f"Said that {chat.name} is not a scammer")
+                await mine.store.update_chat(chat_id, revisit=True, trusted=True, **back_to_copilot)
+                await changed(mine, f"Said that {chat.name} is not a scammer")
             case "reply":
                 state = DraftState.APPROVED
-                await store.add(
+                await mine.store.add(
                     Draft(chat_id, chat.seen, text, "", Actor.PERSON, marked=False, state=state)
                 )
                 after = back_to_copilot if decision.give_back else {"needs_human": False}
-                await store.update_chat(chat_id, **after)
+                await mine.store.update_chat(chat_id, **after)
                 more = ", then gave the chat back" if decision.give_back else ""
-                await changed(f"Answered {chat.name}{more}", text)
+                await changed(mine, f"Answered {chat.name}{more}", text)
             case "dismiss":
-                await store.update_chat(chat_id, needs_human=False)
+                await mine.store.update_chat(chat_id, needs_human=False)
                 stopped = chat.handoff == Handoff.SCAM
-                await changed(f"{'Stopped' if stopped else 'Ignored'} the chat with {chat.name}")
+                await changed(
+                    mine, f"{'Stopped' if stopped else 'Ignored'} the chat with {chat.name}"
+                )
 
     return app
 
@@ -199,6 +312,3 @@ def _status(chat: ChatRow, with_draft: set[str]) -> str:
     if chat.handoff:
         return "Stopped" if chat.handoff == Handoff.SCAM else "You are talking"
     return "Reply ready" if chat.name in with_draft else "Copilot is talking"
-
-
-__all__ = ["Changes", "create_dashboard"]

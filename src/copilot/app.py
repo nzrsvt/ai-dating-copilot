@@ -1,4 +1,4 @@
-"""Starts the browser, the engine and the dashboard together."""
+"""Starts the accounts, the copilots and the dashboard together."""
 
 import asyncio
 import contextlib
@@ -8,20 +8,17 @@ from dataclasses import dataclass
 
 import uvicorn
 from fastapi import FastAPI
-from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, ViewportSize, async_playwright
 
-from .api import Changes, create_dashboard
+from .accounts import Accounts
+from .api import create_dashboard
+from .billing import Billing
 from .brain import Brain, OfflineBrain
-from .config import DEMO_ME, Settings
-from .engine import Engine
-from .human import Human
-from .platforms.meadow import MeadowPlatform
-from .store import Store
+from .config import Settings
+from .workspaces import Workspaces
 
 
 class Server(uvicorn.Server):
-    """Leaves Ctrl+C to the program, which has a browser and a database to close as well."""
+    """Leaves Ctrl+C to the program, which has a browser and databases to close as well."""
 
     @contextlib.contextmanager
     def capture_signals(self) -> Iterator[None]:
@@ -44,54 +41,46 @@ async def serving(app: FastAPI, host: str, port: int) -> AsyncIterator[None]:
         await task
 
 
+@asynccontextmanager
+async def opened_accounts(settings: Settings) -> AsyncIterator[Accounts]:
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    accounts = Accounts(f"sqlite+aiosqlite:///{settings.data_dir / 'accounts.db'}")
+    await accounts.open()
+    try:
+        yield accounts
+    finally:
+        await accounts.close()
+
+
 @dataclass
 class Copilot:
-    engine: Engine
-    store: Store
-    platform: MeadowPlatform
-    page: Page
+    accounts: Accounts
+    workspaces: Workspaces
 
 
 @asynccontextmanager
 async def running_copilot(
-    settings: Settings, brain: Brain | None = None, video_dir: str | None = None
+    settings: Settings, brain: Brain | None = None, billing_url: str | None = None
 ) -> AsyncIterator[Copilot]:
-    store, changes = Store(settings.database), Changes()
-    await store.open()
-    width, height = 640, 800
-    async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(headless=settings.headless, handle_sigint=False)
-        context = await browser.new_context(
-            viewport=ViewportSize(width=width, height=height),
-            record_video_dir=video_dir,
-            record_video_size={"width": width, "height": height},
-        )
-        page = await context.new_page()
-        human = Human(page, settings.speed)
-        platform = MeadowPlatform(
-            page, human, settings.site_url, settings.site_email, settings.site_password
-        )
-        engine = Engine(
-            platform,
-            brain or OfflineBrain(),
-            store,
-            DEMO_ME,
-            settings.swipes_per_run,
-            changes.announce,
-        )
-        dashboard = create_dashboard(engine, store, DEMO_ME, changes)
-        async with serving(dashboard, settings.host, settings.port):
-            await platform.sign_in()
-            loop = asyncio.create_task(engine.run())
-            try:
-                yield Copilot(engine, store, platform, page)
-            finally:
-                changes.close()
-                loop.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await loop
-                # After Ctrl+C the browser may be gone before we get here.
-                with contextlib.suppress(PlaywrightError):
-                    await context.close()
-                    await browser.close()
-                await store.close()
+    async with opened_accounts(settings) as accounts:
+        billing = None
+        if settings.stripe_secret_key:
+            billing = Billing(
+                accounts,
+                settings.stripe_secret_key,
+                settings.stripe_webhook_secret,
+                settings.stripe_price,
+                settings.public_url,
+                billing_url,
+            )
+        workspaces = Workspaces(accounts, brain or OfflineBrain(), settings)
+        dashboard = create_dashboard(settings, accounts, workspaces, billing)
+        try:
+            async with serving(dashboard, settings.host, settings.port):
+                try:
+                    await workspaces.resume()
+                    yield Copilot(accounts, workspaces)
+                finally:
+                    await workspaces.close()  # first, because open streams keep the server busy
+        finally:
+            await workspaces.close()

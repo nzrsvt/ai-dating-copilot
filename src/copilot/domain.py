@@ -52,6 +52,20 @@ class Me:
     facts: dict[str, str] = field(default_factory=dict)  # topic -> what to say about it
 
 
+DEMO_ME = Me(  # fictional
+    name="Danylo",
+    age=29,
+    city="Lviv",
+    job="product designer",
+    interests=("hiking", "photography", "coffee"),
+    facts={
+        "hiking": "I walk in the Carpathians about twice a month.",
+        "photography": "Film, on an old Zenit. Slow, and I like it that way.",
+        "coffee": "Filter in the morning, espresso after lunch.",
+    },
+)
+
+
 @dataclass(frozen=True)
 class Verdict:
     like: bool

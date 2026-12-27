@@ -3,13 +3,13 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 
 from . import safety
 from .brain import Brain
 from .domain import Actor, Handoff, Me, Message, Mode, Person, Verdict
 from .platforms import DatingPlatform, Overtaken, SignedOut
-from .store import ChatRow, Draft, DraftState, Event, Store
+from .store import ChatRow, Draft, DraftState, Event, Store, now
 
 log = logging.getLogger(__name__)
 
@@ -29,16 +29,17 @@ class Engine:
         platform: DatingPlatform,
         brain: Brain,
         store: Store,
-        me: Me,
-        swipes_per_run: int = 20,
+        daily_swipes: Callable[[], Awaitable[int]],
         on_change: Callable[[], None] = lambda: None,
     ) -> None:
-        self._platform, self._brain, self._store, self._me = platform, brain, store, me
-        self._swipes_left = swipes_per_run
+        self._platform, self._brain, self._store = platform, brain, store
+        self._daily_swipes = daily_swipes
         self._on_change = on_change
         self._running = asyncio.Event()
         self._wake = asyncio.Event()
-        self._deck_done = False
+        self._done_on = ""  # the day there was nobody left, or the limit was reached
+        self._greeted = False
+        self._limit_noted = ("", 0)
         self.activity = "Ready"  # shown on the dashboard
         self._swiping: tuple[Person, Verdict] | None = None  # started, outcome not seen yet
 
@@ -59,14 +60,20 @@ class Engine:
     async def run(self, idle: float = 1.0) -> None:
         failures, signed_out = 0, False
         while True:
-            await self._running.wait()
+            if not self.running:
+                self._greeted = False
+                await self._platform.rest()
+                await self._running.wait()
             self._wake.clear()
             busy = False
             try:
                 if signed_out:
+                    self._doing("Signing in")
                     await self._platform.sign_in()
                     signed_out = False
-                    await self.note("session", "Session ended, signed in again")
+                    title = "Session ended, signed in again" if self._greeted else "Signed in"
+                    self._greeted = True
+                    await self.note("session", title)
                 busy = await self.step()
                 failures = 0
             except SignedOut:
@@ -106,7 +113,14 @@ class Engine:
     # Swiping
 
     async def _swipe(self) -> bool:
-        if self._deck_done or self._swipes_left <= 0:
+        today = now()[:10]
+        if self._done_on == today:
+            return False
+        limit = await self._daily_swipes()
+        if not self._swiping and await self._store.swipes_today() >= limit:
+            if self._limit_noted != (today, limit):
+                self._limit_noted = (today, limit)
+                await self.note("limit", f"That was all {limit} swipes for today")
             return False
         person = await self._platform.next_person()
         if self._swiping and (person is None or person.id != self._swiping[0].id):
@@ -114,7 +128,7 @@ class Engine:
             await self._swiped(*self._swiping, match=False)
             return True
         if person is None:
-            self._deck_done = True
+            self._done_on = today
             await self.note("deck", "Nobody left to swipe today")
             return False
         verdict = await self._brain.judge(await self._about_me(), person)
@@ -126,7 +140,6 @@ class Engine:
 
     async def _swiped(self, person: Person, verdict: Verdict, match: bool) -> None:
         self._swiping = None
-        self._swipes_left -= 1
         kind, action = ("like", "Liked") if verdict.like else ("pass", "Passed on")
         await self.note(kind, f"{action} {person.name}", verdict.reason)
         if match:
@@ -218,9 +231,9 @@ class Engine:
         await self.note("handoff", HANDOFF_TITLES[kind].format(chat.name), quote)
 
     async def _about_me(self) -> Me:
-        me = self._me
-        facts = {**me.facts, **await self._store.facts()}
-        return Me(me.name, me.age, me.city, me.job, me.interests, facts)
+        me = await self._store.me()
+        assert me is not None, "started without a profile"
+        return me
 
     # Writing
 

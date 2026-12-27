@@ -1,0 +1,22 @@
+services:
+  site:  # the demo dating site
+    build: .
+    command: copilot site --host 0.0.0.0
+    init: true
+    ports: ["127.0.0.1:8001:8001"]
+
+  copilot:
+    build: .
+    init: true
+    env_file: .env
+    environment:
+      COPILOT_SITE_URL: http://site:8001
+    # Only this computer can connect. Put a reverse proxy with HTTPS in front to open it up.
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["data:/data"]
+    shm_size: 1gb  # Chromium needs more than Docker's default
+    depends_on: [site]
+    restart: unless-stopped
+
+volumes:
+  data:

@@ -5,8 +5,7 @@ import asyncio
 import pytest
 
 from copilot.brain import OfflineBrain
-from copilot.config import DEMO_ME
-from copilot.domain import Actor, Handoff, Message, Mode, Person
+from copilot.domain import DEMO_ME, Actor, Handoff, Message, Mode, Person
 from copilot.engine import Engine
 from copilot.platforms import Overtaken, SignedOut
 from copilot.store import Draft, DraftState, Store
@@ -25,6 +24,9 @@ class FakeSite:
         self.while_typing = None
 
     async def sign_in(self):
+        pass
+
+    async def rest(self):
         pass
 
     async def next_person(self):
@@ -67,15 +69,19 @@ class FakeSite:
 async def store(tmp_path):
     store = Store(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
     await store.open()
+    await store.set_me(DEMO_ME)
     yield store
     await store.close()
 
 
 @pytest.fixture
 def start(store):
-    def build(*deck, **options):
+    def build(*deck, daily_swipes=100):
+        async def limit():
+            return daily_swipes
+
         site = FakeSite(*deck)
-        return site, Engine(site, OfflineBrain(), store, DEMO_ME, **options)
+        return site, Engine(site, OfflineBrain(), store, limit)
 
     return build
 
@@ -324,7 +330,31 @@ async def nothing_unread():
     return []
 
 
-async def test_swipe_limit(start):
-    site, engine = start(person("A"), person("B"), person("C"), swipes_per_run=2)
+async def test_swipe_limit(start, store):
+    site, engine = start(person("A"), person("B"), person("C"), daily_swipes=2)
     await settle(engine)
     assert len(site.deck) == 1
+    assert (await store.totals())["limit"] == 1  # said once, not on every look
+
+    _, restarted = start(person("D"), daily_swipes=2)
+    await settle(restarted)
+    assert (await store.totals())["like"] == 2  # a restart does not reset the day
+
+
+async def test_a_bigger_plan_lets_it_go_on(start, store):
+    site, engine = start(person("A"), person("B"), daily_swipes=1)
+    await settle(engine)
+
+    async def more():
+        return 10
+
+    engine._daily_swipes = more
+    await settle(engine)
+    assert site.deck == []
+
+
+async def test_profile_replaces_old_facts(store):
+    await store.set_fact("pets", "A cat")
+    assert (await store.me()).facts["pets"] == "A cat"
+    await store.set_me(DEMO_ME)
+    assert await store.me() == DEMO_ME
