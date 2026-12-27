@@ -36,6 +36,11 @@ class Human:
         if self._speed:
             await asyncio.sleep(self._random.uniform(low, high) / self._speed)
 
+    async def read(self, text: str) -> None:
+        """Take the time a person needs to read this."""
+        seconds = min(1 + len(text) / 30, 6)
+        await self.pause(seconds * 0.8, seconds * 1.2)
+
     async def click(self, target: Locator) -> None:
         if not self._speed:
             await target.click()
@@ -64,9 +69,9 @@ class Human:
             return
         for character in text:
             await self._page.keyboard.type(character)
-            await self.pause(0.02, 0.09)
+            await self.pause(0.08, 0.24)  # about six characters a second, a good typist
             if character in ".,!?":
-                await self.pause(0.1, 0.25)
+                await self.pause(0.2, 0.5)
 
     async def _move(self, x: float, y: float) -> None:
         await self._page.evaluate(_CURSOR)

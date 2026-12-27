@@ -36,7 +36,8 @@ null. A related fact is not an answer: liking photography does not tell what "me
 Then write "text":
 - one or two short sentences, at most 160 characters, casual and warm, no emoji, no dashes
 - answer their question first, then you may ask one question of your own
-- never repeat a question that was already asked
+- never ask something again that was already asked, not even in other words. A comment without a
+  question is fine
 - mention "me" only to answer them or to share something that fits the topic
 - list every statement about "me" in "statements" with the fact it comes from, or null
 - if there is nothing worth adding, leave "text" empty

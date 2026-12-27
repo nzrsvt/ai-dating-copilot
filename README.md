@@ -10,7 +10,7 @@ It works on **Meadow**, a fictional dating site included in this repository. All
 
 [![The copilot chats on the server while the owner's computer is off](docs/demo.gif)](docs/demo.mp4)
 
-**[Watch the full video](docs/demo.mp4)** (2 min). The copilot uses the real OpenAI model, the people on Meadow follow a script. Everything ran on one machine for the recording, and it predates the login screen.
+**[Watch the full video](docs/demo.mp4)** (3 min). Sped-up parts are marked: the copilot really reads, moves and types at the pace of a person. Its messages come from the real OpenAI model, saved in one run and replayed for the camera. The people on Meadow follow a script, and everything ran on one machine.
 
 ## Try it
 
@@ -25,7 +25,7 @@ copilot demo
 
 Open http://127.0.0.1:8000, log in with the details it prints and press **Start**. A second window shows the copilot's browser at work.
 
-Without a key, simple built-in rules decide and write. Add `--openai` for the real model, with `OPENAI_API_KEY` set. The run in the video took 16 calls and about 10,600 tokens.
+Without a key, simple built-in rules decide and write. Add `--openai` for the real model, with `OPENAI_API_KEY` set. The run in the video took 16 calls and about 10,700 tokens.
 
 ## Who does what
 
@@ -33,7 +33,7 @@ Without a key, simple built-in rules decide and write. Add `--openai` for the re
 |---|---|
 | Likes people who share your interests, and says why | Choose the mode: approve every message, or autopilot |
 | Writes messages, using only facts you gave it | Answer what it does not know. It remembers the answer |
-| Marks autopilot messages as "Written by AI" | Agree on dates and swap contacts |
+| Ticks "Written by AI" on messages you have not seen | Agree on dates and swap contacts |
 | Stops at anything that looks like a scam | Decide whether it is one |
 | Never answers "are you a bot?" | Answer that yourself |
 
@@ -67,7 +67,7 @@ flowchart TB
 | Several users on one server | Each has a separate database and browser session. Work resumes after a restart ([`workspaces.py`](src/copilot/workspaces.py)) |
 | Stripe events arrive late or out of order | An event is only a hint. The plan is set from the current state of the subscription ([`billing.py`](src/copilot/billing.py)) |
 
-The mouse and keyboard move at a human pace, which makes the work easy to follow and gentle on the site.
+The copilot reads for a few seconds before it acts and types about six characters a second. That makes the work easy to follow and gentle on the site.
 
 ## Run it on a server
 

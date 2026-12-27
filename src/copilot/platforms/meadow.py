@@ -55,6 +55,7 @@ class MeadowPlatform:
 
     async def swipe(self, person: Person, like: bool) -> bool:
         await self._settle()
+        await self._human.read(person.bio)
         find = self._page.get_by_test_id
         card = self._page.locator(f'[data-testid="card"][data-id="{person.id}"]')
         await self._human.click(find("like" if like else "pass"))
@@ -98,7 +99,10 @@ class MeadowPlatform:
             )
             for item in await self._page.get_by_test_id("message").all()
         ]
-        self._last_read[chat_id] = messages[-1].text if messages else ""
+        last = messages[-1] if messages else None
+        if last and not last.mine and self._last_read.get(chat_id) != last.text:
+            await self._human.read(last.text)
+        self._last_read[chat_id] = last.text if last else ""
         return messages
 
     async def send(self, chat_id: str, text: str, by_ai: bool, reply_to: str | None) -> None:
@@ -106,9 +110,10 @@ class MeadowPlatform:
         find = self._page.get_by_test_id
         mine = self._page.locator('[data-testid="message"][data-author="me"]')
         before = await mine.count()
-        await self._human.type(find("message-box"), text)
+        # First, so that anyone watching sees from the start who is writing.
         if await find("mark-ai").is_checked() != by_ai:
             await self._human.click(find("mark-ai"))
+        await self._human.type(find("message-box"), text)
         await self._human.pause(0.2, 0.5)
         if reply_to is not None and await self._newest_incoming() not in (reply_to, None):
             await find("message-box").fill("")
