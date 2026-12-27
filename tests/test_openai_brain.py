@@ -51,7 +51,27 @@ async def test_question_without_a_fact_goes_to_the_human_whatever_the_model_wrot
 async def test_statement_without_a_fact_is_not_sent():
     brain, _ = model(text="I sail a lot!", statements=[{"statement": "sails", "fact": None}])
     assert (await brain.reply(DEMO_ME, person(), HERS)).missing == HERS[0].text.lower()
-    assert (await brain.reply(DEMO_ME, person(), [])).text == ""
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"text": ""},
+        {"text": "Hi! I sail a lot!", "statements": [{"statement": "sails", "fact": None}]},
+    ],
+)
+async def test_a_match_always_gets_a_first_message(answer):
+    brain, _ = model(**answer)
+    reply = await brain.reply(DEMO_ME, person(), [])
+    assert reply.text.startswith("Hi Emma!")
+    assert "sail" not in reply.text
+
+
+async def test_shared_interests_come_from_a_closed_list():
+    brain, asked = model(like=True, shared=["hiking"], about_them="Loves travel like you")
+    assert (await brain.judge(DEMO_ME, person())).reason == "You both like hiking"
+    schema = asked[0]["response_format"]["json_schema"]["schema"]
+    assert schema["properties"]["shared"]["items"]["enum"] == list(DEMO_ME.interests)
 
 
 async def test_model_can_only_name_facts_that_exist():
