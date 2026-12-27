@@ -1,11 +1,12 @@
 """The engine against a site made of plain Python objects."""
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 
 from copilot.brain import OfflineBrain
-from copilot.domain import DEMO_ME, Actor, Handoff, Message, Mode, Person
+from copilot.domain import DEMO_ME, Actor, Handoff, LookingFor, Message, Mode, Person
 from copilot.engine import Engine
 from copilot.platforms import Overtaken, SignedOut
 from copilot.store import Draft, DraftState, Store
@@ -358,3 +359,18 @@ async def test_profile_replaces_old_facts(store):
     assert (await store.me()).facts["pets"] == "A cat"
     await store.set_me(DEMO_ME)
     assert await store.me() == DEMO_ME
+
+
+async def test_nobody_outside_the_limits_reaches_the_model(start, store):
+    limits = LookingFor(age_to=25, cities=("Lviv",))
+    await store.set_me(replace(DEMO_ME, looking_for=limits))
+    assert (await store.me()).looking_for == limits  # survives storage
+    site, engine = start(person())
+
+    async def never(*_):
+        raise AssertionError("asked the model")
+
+    engine._brain.judge = never
+    await settle(engine)
+    assert site.chats == {} and site.deck == []
+    assert (await store.events())[-1].detail == "Emma is 28, you set 18 to 25"

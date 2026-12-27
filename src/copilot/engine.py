@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from . import safety
 from .brain import Brain
 from .domain import Actor, Handoff, Me, Message, Mode, Person, Verdict
+from .matching import outside_limits
 from .platforms import DatingPlatform, Overtaken, SignedOut
 from .store import ChatRow, Draft, DraftState, Event, Store, now
 
@@ -41,6 +42,7 @@ class Engine:
         self._greeted = False
         self._limit_noted = ("", 0)
         self.activity = "Ready"  # shown on the dashboard
+        self.why = ""  # what is behind it, when that is a decision
         self._swiping: tuple[Person, Verdict] | None = None  # started, outcome not seen yet
 
     @property
@@ -102,8 +104,8 @@ class Engine:
         handled += [await self._handle_chat(c.id) for c in await self._store.to_revisit()]
         return any(handled) or await self._swipe()
 
-    def _doing(self, what: str) -> None:
-        self.activity = what
+    def _doing(self, what: str, why: str = "") -> None:
+        self.activity, self.why = what, why
         self._on_change()
 
     async def note(self, kind: str, title: str, detail: str = "") -> None:
@@ -131,9 +133,13 @@ class Engine:
             self._done_on = today
             await self.note("deck", "Nobody left to swipe today")
             return False
-        verdict = await self._brain.judge(await self._about_me(), person)
+        me = await self._about_me()
+        self._doing(f"Checking {person.name} against what you are looking for")
+        verdict = outside_limits(me, person) or await self._brain.judge(me, person)
         await self._store.add_chat(person)
-        self._doing(f"{'Liking' if verdict.like else 'Passing on'} {person.name}")
+        self._doing(
+            f"{'Liking' if verdict.like else 'Passing on'} {person.name}", _explained(verdict)
+        )
         self._swiping = person, verdict
         await self._swiped(person, verdict, await self._platform.swipe(person, verdict.like))
         return True
@@ -141,7 +147,7 @@ class Engine:
     async def _swiped(self, person: Person, verdict: Verdict, match: bool) -> None:
         self._swiping = None
         kind, action = ("like", "Liked") if verdict.like else ("pass", "Passed on")
-        await self.note(kind, f"{action} {person.name}", verdict.reason)
+        await self.note(kind, f"{action} {person.name}", _explained(verdict))
         if match:
             await self.note("match", f"Matched with {person.name}")
 
@@ -269,6 +275,10 @@ class Engine:
             else f"Sent the reply you approved to {chat.name}"
         )
         await self.note("sent", title, draft.text)
+
+
+def _explained(verdict: Verdict) -> str:
+    return "\n".join((verdict.reason, *verdict.checks))
 
 
 def _newest_incoming(history: Sequence[Message]) -> str:

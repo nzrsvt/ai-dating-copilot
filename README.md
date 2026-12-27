@@ -4,13 +4,13 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-An agent that uses a dating site in its own browser on a server: it looks at profiles, swipes and chats. When a conversation needs a real person, it stops and asks you.
+An agent that uses a dating site in its own browser on a server: it reads profiles, decides whom to like by your criteria, and chats. When a conversation needs a real person, it stops and asks you.
 
 It works on **Meadow**, a fictional dating site included in this repository. All the people on it are invented.
 
-[![The copilot chats on the server while the owner's computer is off](docs/demo.gif)](docs/demo.mp4)
+[![The copilot checks profiles against your criteria, then chats while the owner's computer is off](docs/demo.gif)](docs/demo.mp4)
 
-**[Watch the full video](docs/demo.mp4)** (3 min). Sped-up parts are marked: the copilot really reads, moves and types at the pace of a person. Its messages come from the real OpenAI model, saved in one run and replayed for the camera. The people on Meadow follow a script, and everything ran on one machine.
+**[Watch the full video](docs/demo.mp4)** (3 min). `gpt-5.4-mini` made the choices and wrote the messages ahead of filming, and the people on Meadow follow a script. The copilot works at the pace of a person, so long parts are sped up and marked.
 
 ## Try it
 
@@ -25,19 +25,30 @@ copilot demo
 
 Open http://127.0.0.1:8000, log in with the details it prints and press **Start**. A second window shows the copilot's browser at work.
 
-Without a key, simple built-in rules decide and write. Add `--openai` for the real model, with `OPENAI_API_KEY` set. The run in the video took 16 calls and about 10,700 tokens.
+Without a key, simple built-in rules decide and write. Add `--openai` for the real model, with `OPENAI_API_KEY` set. The run in the video took 16 calls and about 10,500 tokens.
 
 ## Who does what
 
 | The copilot | You |
 |---|---|
-| Likes people who share your interests, and says why | Choose the mode: approve every message, or autopilot |
+| Likes or passes by your criteria, and quotes the words in the profile behind each choice | Say who you are looking for and what is a dealbreaker |
+| Waits for your approval, or writes by itself on autopilot | Choose which of the two |
 | Writes messages, using only facts you gave it | Answer what it does not know. It remembers the answer |
 | Ticks "Written by AI" on messages you have not seen | Agree on dates and swap contacts |
 | Stops at anything that looks like a scam | Decide whether it is one |
 | Never answers "are you a bot?" | Answer that yourself |
 
 Every step is in the log, labelled **You** or **Copilot**.
+
+## How it chooses
+
+You set an age range, cities, wishes and dealbreakers in your own words, for example "loves the outdoors" or "lives for nightclubs".
+
+1. **Age and city** are checked by code. Nobody outside your limits reaches the model.
+2. **The model** reads the rest of the profile, says which criteria it meets, and quotes the words that show it. It goes by meaning: "Mountains on weekends" counts as loving the outdoors.
+3. **Code** throws out any quote that is not in the profile and makes the decision. One dealbreaker means pass. Otherwise a shared interest or one wish is enough for a like.
+
+The dashboard shows the choice and the quotes before the swipe, and keeps them in the log.
 
 ## How it works
 
@@ -60,6 +71,7 @@ flowchart TB
 | Problem | Solution |
 |---|---|
 | Models invent facts about you | The model must name the stored fact behind each answer, chosen from a closed list. If there is none, code asks you instead of sending ([`openai_brain.py`](src/copilot/openai_brain.py)) |
+| A profile tries to talk the model into a like | Quotes must be real, and one quote cannot prove more than two criteria ([`matching.py`](src/copilot/matching.py)) |
 | Some messages must never get an automatic reply | Rules check every incoming message before any model sees it. The model is the second check ([`safety.py`](src/copilot/safety.py)) |
 | They write again while the copilot is typing | It looks once more just before sending. If something new came in, it drops the text and thinks again |
 | A crash between sending and saving | It compares the chat with its records before retrying, so nothing is sent twice ([`engine.py`](src/copilot/engine.py)) |
@@ -110,11 +122,16 @@ mypy
 
 They need no keys. Besides ordinary cases, 150 random runs lose sessions, time out and receive messages at bad moments, then check that nothing was lost, sent twice or answered when it should not be. Others drive a real browser on Meadow. CI also starts the Docker stack, signs up, restarts the server and checks that work goes on.
 
-`python evals/run.py` checks the real model on 17 tricky messages. `gpt-5.4-mini` handled **16 of 17**. Asked "Are you a morning person?", it said yes because of a fact about morning coffee.
+`python evals/run.py` checks the real model on tricky cases. Results for `gpt-5.4-mini`:
+
+| | Right | Missed |
+|---|---|---|
+| Messages | 16 of 17 | Asked "Are you a morning person?", it said yes because of a fact about morning coffee |
+| Profiles | 5 of 6 | "I sleep when the techno stops" did not count as living for nightclubs |
 
 ## Limits
 
-- As that miss shows, the fact check cannot catch a model that picks an unrelated fact. Approval mode is the default for this reason.
+- As the first miss shows, the fact check cannot catch a model that picks an unrelated fact. Approval mode is the default for this reason.
 - The safety rules know English only. In other languages the model is the only check.
 - One process serves everyone, and each working copilot needs a browser. `COPILOT_MAX_RUNNING` sets the limit.
 - There is no password reset or email confirmation.

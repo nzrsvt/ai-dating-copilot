@@ -47,8 +47,8 @@
    "likes_back": true,
    "opens": null,
    "script": ["That reply came fast. Are you a bot?"]},
-  {"id": "sasha", "name": "Sasha", "age": 26, "city": "Lutsk", "job": "Illustrator",
-   "bio": "Drawing foxes since 2004. Quiet people welcome.",
+  {"id": "sasha", "name": "Sasha", "age": 24, "city": "Lutsk", "job": "Illustrator",
+   "bio": "Drawing foxes since 2008. Quiet people welcome.",
    "interests": ["drawing", "photography"],
    "look": {"sky": "#E3E6C8", "skin": "#F2CBAA", "hair": "#C4632F", "top": "#6F7F3A", "style": "long"},
    "likes_back": false, "opens": null, "script": []}

@@ -232,3 +232,14 @@ async def test_marked_as_ai_before_the_first_letter(stage):
     await site.send("emma", "Written by its owner", False, None)
     assert marks == [True, False]
     assert await site.page.get_by_text("Written by AI", exact=True).count() == 2  # box and label
+
+
+async def test_criteria_are_checked_and_saved(stage):
+    _, _, api = stage
+    me = asdict(DEMO_ME)
+    me["looking_for"] |= {"age_from": 40, "age_to": 30}
+    assert (await api.put("/api/me", json=me)).status_code == 422
+    me["looking_for"] |= {"age_to": 50, "wants": [" sings "]}
+    assert (await api.put("/api/me", json=me)).status_code == 204
+    saved = (await api.get("/api/state")).json()["me"]["looking_for"]
+    assert (saved["age_from"], saved["wants"]) == (40, ["sings"])

@@ -66,11 +66,19 @@ async def test_a_match_always_gets_a_first_message(answer):
     assert "sail" not in reply.text
 
 
-async def test_shared_interests_come_from_a_closed_list():
-    brain, asked = model(like=True, shared=["hiking"], about_them="Loves travel like you")
-    assert (await brain.judge(DEMO_ME, person())).reason == "You both like hiking"
+async def test_criteria_come_from_a_closed_list_and_quotes_are_checked():
+    found = [
+        {"criterion": "hiking", "quote": "Hiking."},
+        {"criterion": "reads books", "quote": "a novel every week"},  # not in the profile
+    ]
+    brain, asked = model(matches=found)
+    verdict = await brain.judge(DEMO_ME, person())
+    assert (verdict.like, verdict.reason) == (True, "You both like hiking")
+    assert verdict.checks == ("✓ hiking: “Hiking”",)
     schema = asked[0]["response_format"]["json_schema"]["schema"]
-    assert schema["properties"]["shared"]["items"]["enum"] == list(DEMO_ME.interests)
+    allowed = schema["properties"]["matches"]["items"]["properties"]["criterion"]["enum"]
+    looking_for = DEMO_ME.looking_for
+    assert allowed == [*DEMO_ME.interests, *looking_for.wants, *looking_for.dealbreakers]
 
 
 async def test_model_can_only_name_facts_that_exist():

@@ -1,6 +1,6 @@
 import json
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -9,7 +9,7 @@ from sqlalchemy import ForeignKey, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, mapped_column
 
-from .domain import Actor, Me, Mode, Person
+from .domain import Actor, LookingFor, Me, Mode, Person
 
 
 def now() -> str:
@@ -125,11 +125,14 @@ class Store:
         if row is None:
             return None
         saved = json.loads(row.value)
-        saved["interests"] = tuple(saved["interests"])
+        limits: dict[str, Any] = {
+            k: tuple(v) if isinstance(v, list) else v for k, v in saved["looking_for"].items()
+        }
+        saved |= {"interests": tuple(saved["interests"]), "looking_for": LookingFor(**limits)}
         return replace(Me(**saved), facts=await self.facts())
 
     async def set_me(self, me: Me) -> None:
-        basics = {k: getattr(me, k) for k in ("name", "age", "city", "job", "interests")}
+        basics = {k: v for k, v in asdict(me).items() if k != "facts"}
         async with self._session.begin() as session:
             await session.merge(Setting("me", json.dumps(basics, ensure_ascii=False)))
             await session.execute(delete(Fact))

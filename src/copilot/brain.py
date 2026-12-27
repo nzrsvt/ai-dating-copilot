@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from .domain import Me, Message, Person, Reply, Verdict
+from .matching import decide, profile_text
 
 
 class Brain(Protocol):
@@ -41,10 +42,15 @@ _QUESTIONS = {
 
 class OfflineBrain:
     async def judge(self, me: Me, person: Person) -> Verdict:
-        shared = [i for i in person.interests if i in me.interests]
-        if shared:
-            return Verdict(True, f"You both like {' and '.join(shared)}")
-        return Verdict(False, f"Nothing in common: {', '.join(person.interests)}")
+        """Looks for the words of each criterion in the profile, without understanding them."""
+        words = re.findall(r"\w+", profile_text(person).casefold())
+        looking_for = me.looking_for
+        quotes = {}
+        for what in (*me.interests, *looking_for.wants, *looking_for.dealbreakers):
+            stems = [w[:6] for w in re.findall(r"\w{5,}", what.casefold())]
+            if hit := next((w for w in words if any(w.startswith(s) for s in stems)), ""):
+                quotes[what] = hit
+        return decide(me, person, quotes)
 
     async def reply(
         self, me: Me, person: Person, history: Sequence[Message], trusted: bool = False

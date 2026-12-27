@@ -2,17 +2,17 @@
 
 from dataclasses import asdict
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from .accounts import SESSION_DAYS, Accounts, EmailTaken, TooManyAttempts, User
 from .billing import BadWebhook, Billing
 from .billing_plans import SWIPES_PER_DAY, Plan
 from .config import Settings
-from .domain import Actor, Handoff, Me, Mode
+from .domain import Actor, Handoff, LookingFor, Me, Mode
 from .store import ChatRow, Draft, DraftState, Event
 from .workspaces import TooBusy, Workspace, Workspaces
 
@@ -33,13 +33,28 @@ class Credentials(BaseModel):
     password: str = Field(min_length=8, max_length=200)
 
 
+class Criteria(BaseModel):
+    age_from: int = Field(default=18, ge=18, le=120)
+    age_to: int = Field(default=120, ge=18, le=120)
+    cities: tuple[Short, ...] = Field(default=(), max_length=20)
+    wants: tuple[Short, ...] = Field(default=(), max_length=10)
+    dealbreakers: tuple[Short, ...] = Field(default=(), max_length=10)
+
+    @model_validator(mode="after")
+    def ages_in_order(self) -> Self:
+        if self.age_from > self.age_to:
+            raise ValueError("The youngest age is above the oldest")
+        return self
+
+
 class Profile(BaseModel):
     name: Short
     age: int = Field(ge=18, le=120)
     city: Short
     job: Short
-    interests: list[Short] = Field(min_length=1, max_length=20)
+    interests: tuple[Short, ...] = Field(min_length=1, max_length=20)
     facts: dict[Text, Text] = Field(default_factory=dict, max_length=100)
+    looking_for: Criteria = Criteria()
 
 
 class ModeChange(BaseModel):
@@ -142,7 +157,9 @@ def create_dashboard(
 
     @app.put("/api/me", status_code=204, dependencies=guard)
     async def introduce(mine: Mine, form: Profile) -> None:
-        await mine.store.set_me(Me(**{**form.model_dump(), "interests": tuple(form.interests)}))
+        fields = form.model_dump()
+        fields["looking_for"] = LookingFor(**fields["looking_for"])
+        await mine.store.set_me(Me(**fields))
         await changed(mine, "Updated the profile")
 
     # Billing
@@ -186,6 +203,7 @@ def create_dashboard(
         return {
             "running": mine.engine.running,
             "activity": mine.engine.activity if mine.engine.running else "Paused",
+            "why": mine.engine.why if mine.engine.running else "",
             "mode": await mine.store.mode(),
             "chats": [
                 {"name": c.name, "last": c.last, "status": _status(c, busy)}
