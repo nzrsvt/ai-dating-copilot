@@ -8,9 +8,9 @@ An agent that uses a dating site in its own browser on a server: it reads profil
 
 It works on **Meadow**, a fictional dating site included in this repository. All the people on it are invented.
 
-https://github.com/user-attachments/assets/8b568fa3-6457-4615-82a8-565470180a86
+https://github.com/user-attachments/assets/9da503d7-5590-455a-a640-84a6c9a1dec7
 
-`gpt-5.4-mini` made the choices and wrote the messages ahead of filming, and the people on Meadow follow a script. The copilot works at the pace of a person, so long parts are sped up and marked.
+**Turn the sound on**, the player starts muted. `gpt-5.4-mini` made the choices and wrote the messages ahead of filming, and the people on Meadow follow a script. The copilot works at the pace of a person, so long parts are sped up and marked.
 
 ## Try it
 
